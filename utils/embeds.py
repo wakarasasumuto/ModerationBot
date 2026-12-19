@@ -1,0 +1,270 @@
+"""Embed builders - every moderation embed is created here for consistent styling.
+
+Style: plain factual titles, small labels above values, one accent colour per
+action, no decorative emoji.
+"""
+from __future__ import annotations
+
+import os
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Any, Iterable
+
+import discord
+
+from utils.duration import format_duration
+
+if TYPE_CHECKING:
+    from core.cases import Case
+
+Field = tuple[str, str, bool]
+
+COLORS: dict[str, int] = {
+    "ban": 0xE74C3C,
+    "unban": 0x2ECC71,
+    "kick": 0xE67E22,
+    "softban": 0xD35400,
+    "mute": 0xBA7517,
+    "unmute": 0x1ABC9C,
+    "warn": 0xBA7517,
+    "purge": 0x3498DB,
+    "slowmode": 0x9B59B6,
+    "config": 0x95A5A6,
+    "success": 0x1D9E75,
+    "error": 0xED4245,
+    "info": 0x5865F2,
+    "failure": 0x992D22,
+}
+
+ACTION_LABELS: dict[str, str] = {
+    "ban": "Ban",
+    "unban": "Unban",
+    "kick": "Kick",
+    "softban": "Softban",
+    "mute": "Mute",
+    "unmute": "Unmute",
+    "warn": "Warning",
+    "purge": "Purge",
+    "slowmode": "Slowmode",
+}
+
+# Title of the private confirmation shown to the moderator.
+RESULT_TITLES: dict[str, str] = {
+    "ban": "Ban applied",
+    "unban": "Ban removed",
+    "kick": "Member kicked",
+    "softban": "Softban applied",
+    "mute": "Mute applied",
+    "unmute": "Mute removed",
+    "warn": "Warning issued",
+    "purge": "Messages deleted",
+    "slowmode": "Slowmode updated",
+}
+
+DEFAULT_REASON = "No reason provided"
+DEFAULT_APPEAL_TEXT = "To appeal, contact the staff team."
+
+
+def appeal_text() -> str:
+    """Appeal line for DMs. Set APPEAL_TEXT in .env; set it empty to hide the line."""
+    return os.environ.get("APPEAL_TEXT", DEFAULT_APPEAL_TEXT).strip()
+
+
+# ── helpers ──────────────────────────────────────────────────────────
+def truncate(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def ts(unix: int, style: str = "F") -> str:
+    return f"<t:{int(unix)}:{style}>"
+
+
+def user_line(user_id: int, name: str | None = None) -> str:
+    if name:
+        return f"<@{user_id}> (`{name}` · `{user_id}`)"
+    return f"<@{user_id}> (`{user_id}`)"
+
+
+def mention(user_id: int) -> str:
+    return f"<@{user_id}>"
+
+
+def label_for(user: discord.abc.Snowflake | None) -> str | None:
+    return None if user is None else mention(user.id)
+
+
+def _dt(unix: int) -> datetime:
+    return datetime.fromtimestamp(unix, tz=timezone.utc)
+
+
+def label_action(action: str) -> str:
+    return ACTION_LABELS.get(action, action.replace("_", " ").title())
+
+
+# ── generic ──────────────────────────────────────────────────────────
+def success_embed(description: str, *, title: str | None = None) -> discord.Embed:
+    return discord.Embed(title=title, description=description, color=COLORS["success"])
+
+
+def error_embed(description: str, *, title: str | None = None) -> discord.Embed:
+    return discord.Embed(title=title or "Error", description=description, color=COLORS["error"])
+
+
+def info_embed(description: str | None = None, *, title: str | None = None) -> discord.Embed:
+    return discord.Embed(title=title, description=description, color=COLORS["info"])
+
+
+def event_embed(title: str, *, color: int, description: str | None = None, fields: Iterable[Field] = ()) -> discord.Embed:
+    embed = discord.Embed(title=title, description=description, color=color, timestamp=datetime.now(timezone.utc))
+    for name, value, inline in fields:
+        embed.add_field(name=name, value=truncate(value, 1024) or "—", inline=inline)
+    return embed
+
+
+# ── cases ────────────────────────────────────────────────────────────
+def detail_fields(case: "Case") -> list[Field]:
+    """Duration / expiry / action-specific metadata fields for a case."""
+    fields: list[Field] = []
+    meta: dict[str, Any] = case.metadata
+
+    if case.action == "mute":
+        if case.expires_at is not None:
+            fields.append(("Duration", format_duration(case.expires_at - case.created_at), True))
+            fields.append(("Ends", f"{ts(case.expires_at, 'f')} ({ts(case.expires_at, 'R')})", True))
+        else:
+            fields.append(("Duration", "Permanent", True))
+    if case.action == "purge":
+        if meta.get("channel_id"):
+            fields.append(("Channel", f"<#{meta['channel_id']}>", True))
+        if "deleted" in meta:
+            fields.append(("Messages deleted", str(meta["deleted"]), True))
+    if case.action == "slowmode":
+        if meta.get("channel_id"):
+            fields.append(("Channel", f"<#{meta['channel_id']}>", True))
+        old, new = meta.get("old"), meta.get("new")
+        if old is not None and new is not None:
+            fmt = lambda v: "Off" if not v else format_duration(int(v))  # noqa: E731
+            fields.append(("Slowmode", f"{fmt(old)} → {fmt(new)}", True))
+    if case.action in {"ban", "softban"} and meta.get("delete_days"):
+        fields.append(("Messages removed", f"Last {meta['delete_days']} day(s)", True))
+    if case.action == "softban" and meta.get("unban_failed"):
+        fields.append(("Unban failed", "The user is still banned. Use `/unban` to finish.", False))
+    if case.action == "unmute" and meta.get("automatic"):
+        fields.append(("Automatic", f"Mute #{meta.get('mute_case', '?')} expired", True))
+    return fields
+
+
+def _top_row(case: "Case", moderator: bool = True) -> list[Field]:
+    """Member / Moderator / Duration - the first row of log and detail embeds."""
+    row: list[Field] = []
+    if case.target_id is not None:
+        row.append(("Member", mention(case.target_id), True))
+    if moderator:
+        row.append(("Moderator", mention(case.moderator_id), True))
+    return row
+
+
+def case_embed(
+    case: "Case",
+    *,
+    target_name: str | None = None,
+    moderator_name: str | None = None,
+    include_status: bool = True,
+) -> discord.Embed:
+    """Used for the log channel and the case detail view."""
+    embed = discord.Embed(
+        title=f"{label_action(case.action)} · Case #{case.case_id}",
+        color=COLORS.get(case.action, COLORS["info"]),
+        timestamp=_dt(case.created_at),
+    )
+    details = detail_fields(case)
+    top = _top_row(case) + [f for f in details if f[0] == "Duration"]
+    rest = [f for f in details if f[0] != "Duration"]
+    for name, value, inline in top:
+        embed.add_field(name=name, value=value, inline=inline)
+    embed.add_field(name="Reason", value=truncate(case.reason, 1024), inline=False)
+    for name, value, inline in rest:
+        embed.add_field(name=name, value=truncate(value, 1024), inline=inline)
+    if include_status and case.action in {"warn", "mute", "ban"}:
+        words = {"warn": ("Active", "Revoked"), "mute": ("Active", "Ended"), "ban": ("Active", "Lifted")}[case.action]
+        embed.add_field(name="Status", value=words[0] if case.active else words[1], inline=True)
+    embed.set_footer(text=f"Member ID {case.target_id}" if case.target_id is not None else f"Moderator ID {case.moderator_id}")
+    return embed
+
+
+def action_result_embed(
+    case: "Case",
+    *,
+    target_label: str | None,
+    dm_sent: bool | None,
+    logged: bool,
+    extra_fields: Iterable[Field] = (),
+) -> discord.Embed:
+    """Private confirmation shown to the moderator."""
+    embed = discord.Embed(
+        title=f"{RESULT_TITLES.get(case.action, label_action(case.action))} · Case #{case.case_id}",
+        color=COLORS["success"],
+    )
+    details = detail_fields(case)
+    top: list[Field] = []
+    if target_label:
+        top.append(("Member", target_label, True))
+    top += [f for f in details if f[0] == "Duration"]
+    for name, value, inline in top:
+        embed.add_field(name=name, value=value, inline=inline)
+    embed.add_field(name="Reason", value=truncate(case.reason, 1024), inline=False)
+    for name, value, inline in [f for f in details if f[0] != "Duration"] + list(extra_fields):
+        embed.add_field(name=name, value=truncate(value, 1024), inline=inline)
+
+    notes: list[str] = []
+    if dm_sent is True:
+        notes.append("Member notified by DM")
+    elif dm_sent is False:
+        notes.append("Could not DM the member (DMs closed)")
+    notes.append("Logged to the moderation log" if logged else "Could not post to the log channel - check /config view")
+    embed.set_footer(text=" · ".join(notes))
+    return embed
+
+
+# ── DMs ──────────────────────────────────────────────────────────────
+_DM_TITLES = {
+    "ban": "Banned from {guild}",
+    "kick": "Removed from {guild}",
+    "softban": "Removed from {guild}",
+    "mute": "Muted in {guild}",
+    "warn": "Warning in {guild}",
+}
+_DM_DEFAULT_NOTES = {
+    "kick": "You can rejoin with a new invite.",
+    "softban": "Your recent messages were deleted. You can rejoin with a new invite.",
+}
+
+
+def dm_embed(
+    guild: discord.Guild,
+    action: str,
+    reason: str,
+    *,
+    expires_at: int | None = None,
+    duration: int | None = None,
+    permanent: bool = False,
+    case_id: int | None = None,
+    note: str | None = None,
+) -> discord.Embed:
+    """DM sent to the affected member: facts first, one appeal line."""
+    embed = discord.Embed(
+        title=_DM_TITLES.get(action, "Moderation notice from {guild}").format(guild=guild.name),
+        description=note or _DM_DEFAULT_NOTES.get(action),
+        color=COLORS.get(action, COLORS["info"]),
+        timestamp=datetime.now(timezone.utc),
+    )
+    if action == "mute":
+        if permanent or expires_at is None:
+            embed.add_field(name="Duration", value="Until a moderator removes it", inline=True)
+        else:
+            embed.add_field(name="Duration", value=format_duration(duration or 0), inline=True)
+            embed.add_field(name="Ends", value=f"{ts(expires_at, 'f')} ({ts(expires_at, 'R')})", inline=True)
+    embed.add_field(name="Reason", value=truncate(reason, 1024), inline=False)
+    footer = [part for part in (appeal_text(), f"Case #{case_id}" if case_id is not None else "") if part]
+    if footer:
+        embed.set_footer(text=truncate(" · ".join(footer), 2048))
+    return embed

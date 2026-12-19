@@ -1,0 +1,102 @@
+# Moderation Bot
+
+Production-oriented Discord moderation bot: Python 3.11+, discord.py 2.x, SQLite (aiosqlite), slash commands only.
+
+## Architecture
+
+| Layer | Files | Responsibility |
+|---|---|---|
+| Commands | `cogs/*.py` | One cog per feature; thin: validate → act on Discord → persist → log → reply |
+| Permissions | `config.py`, `core/permissions.py`, `core/checks.py` | Tiers → permission keys, DB grants, `@require_permission("key")` |
+| Cases | `core/cases.py` | Sequential per-guild case IDs, warnings, active mutes, audit trail (all transactional) |
+| Logging | `core/modlog.py` | Embeds to the log channel; never raises |
+| Scheduler | `core/scheduler.py` | Expires temporary mutes, renews permanent ones, catches up after downtime |
+| UI | `core/case_ui.py`, `utils/pagination.py`, `utils/views.py` | Buttons, select menus, modals; owner-only, permission re-checked on click |
+| Storage | `database/` | Single serialised aiosqlite connection, `transaction()`, versioned migrations |
+
+Flow of a moderation command: global `defer` (3-second safety) → permission check → target validation (self / bot / server owner / role hierarchy / bot hierarchy / bot permissions) → per-target action guard (no double execution) → Discord API call → DB transaction → log embed → ephemeral reply. DMs are sent best-effort and retracted if the action then fails.
+
+Notes: `core/modlog.py` is named so to avoid clashing with Python's `logging`. Warnings are cases with `action='warn'`; removing one marks it revoked (history is kept).
+
+## Database
+
+`cases` (case_id unique per guild, target_id NULL for purge/slowmode, expires_at, active, JSON metadata) · `case_counters` (never reuses IDs) · `active_mutes` (NULL expiry = permanent) · `command_permissions` (role grants) · `guild_config` (log channel) · `case_audit` (every edit/revoke/delete, survives deletion). Schema version lives in `PRAGMA user_version`; add changes as `database/migrations/002_*.sql`.
+
+## Permission system
+
+Keys: `ban unban kick softban mute unmute purge slowmode warn warnings modlogs warnings.remove warnings.clear modlogs.edit modlogs.delete config`.
+
+1. Put role IDs in `.env` (`ROLE_HEAD_ADMIN`, `ROLE_ADMINISTRATOR`, `ROLE_MODERATOR`, `ROLE_TRIAL_MODERATOR`, comma-separated).
+2. Change what a tier may do in `TIER_PERMISSIONS` in `config.py`.
+3. Runtime extras: `/config grant permission role`, `/config revoke`, `/config permissions`.
+
+`OWNER_ID` (and the server owner, unless `GUILD_OWNER_BYPASS=false`) bypass checks. Discord's Administrator permission grants nothing. Hierarchy: nobody can act on themselves, the bot, the server owner, or members whose top role is ≥ theirs (owner exempt); the bot's own top role must be above the target. Only the owner can grant `config`.
+
+## Setup
+
+1. https://discord.com/developers/applications → **New Application** → copy the **Application ID** (`CLIENT_ID`).
+2. **Bot** tab → **Reset Token** (`DISCORD_TOKEN`) → enable **Server Members Intent** (required). Message Content is *not* needed.
+3. Invite URL (scopes `bot applications.commands`; permissions: View Channels, Send Messages, Embed Links, Read Message History, Manage Messages, Manage Channels, Manage Threads, Kick Members, Ban Members, Moderate Members):
+   `https://discord.com/oauth2/authorize?client_id=YOUR_CLIENT_ID&scope=bot+applications.commands&permissions=1391569497110`
+4. **Move the bot's role above every role it should moderate** (Server Settings → Roles).
+5. Install and configure:
+   ```
+   python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+   pip install -r requirements.txt
+   cp .env.example .env     # fill in token, client ID, OWNER_ID, role IDs
+   python bot.py
+   ```
+6. Commands are registered on start (`SYNC_COMMANDS=true`). With `DEV_GUILD_ID` set they appear instantly in that server; otherwise globally (up to ~1 hour). Don't mix both for the same server or commands show twice.
+7. In Discord run `/config logchannel #mod-logs`, then `/config view` to verify.
+
+Automated offline tests: `python -m unittest discover -s tests -v`
+
+## Test checklist
+
+- [ ] `/config view` shows the log channel and every bot permission as `yes`
+- [ ] `/ban` member (DM received; case + log embed; shows in `/modlogs`); `/ban` by ID of someone not in the server; banning an already-banned user is refused
+- [ ] `/unban <id>`: works; unbanned non-banned ID is refused; ban case becomes "Lifted"
+- [ ] `/kick`; `/softban` (user removed, messages deleted, NOT banned afterwards, DM received)
+- [ ] `/mute 10s`, `5m`, `1h`, `28d`; `29d` refused; `abc` refused; `permanent` works
+- [ ] Mute expiry: `/mute 1m`, wait ≤ 90 s → timeout removed, automatic "Unmute" case + log entry
+- [ ] Restart bot during a mute; mute still tracked; one that expired while offline is closed on startup
+- [ ] Remove a timeout through Discord's member menu → "Mute removed outside the bot" log, permanent mute not re-applied
+- [ ] Permanent mute + leave/rejoin → mute re-applied
+- [ ] `/unmute` a muted member; unmuting a non-muted member gives a clear message
+- [ ] `/purge 10`, with `user`, with messages older than 14 days (not deleted), pinned messages skipped
+- [ ] `/slowmode 0s|5s|30s|1m|6h`; `7h` refused; other `channel`
+- [ ] `/warn` ×3 → DM, count; `/warnings` pages, open one, **Remove warning**, **Clear all** (confirm prompt)
+- [ ] `/modlogs`: Prev/Next, select a case, **Edit reason**, **Revoke/Restore** (warnings), **Delete**; each posts to the log; `/case 5`
+- [ ] A staff member without the role gets an ephemeral "no permission"; another user pressing your buttons is refused
+- [ ] Moderator cannot act on equal/higher role, themselves, the bot or the server owner
+- [ ] Bot role placed below target → clear hierarchy error + "failed" log entry
+- [ ] Remove the bot's Embed Links in the log channel → commands still work, reply warns that logging failed
+- [ ] DMs closed on target → action succeeds, reply says DM failed
+- [ ] `/config grant` a role `warn`, test it; `/config revoke`
+- [ ] Stop and restart the bot: all cases/warnings/config still there
+
+## Deployment
+
+Linux systemd example (`/etc/systemd/system/modbot.service`):
+```
+[Unit]
+Description=Discord moderation bot
+After=network-online.target
+[Service]
+WorkingDirectory=/opt/moderation-bot
+ExecStart=/opt/moderation-bot/.venv/bin/python bot.py
+Restart=always
+RestartSec=5
+User=modbot
+[Install]
+WantedBy=multi-user.target
+```
+Back up `data/moderation.db` (SQLite WAL: use `sqlite3 data/moderation.db ".backup backup.db"`). Logs go to `logs/bot.log` (rotating). Once commands are registered you can set `SYNC_COMMANDS=false`. Keep `.env` out of git.
+
+## Customising messages
+
+The appeal line at the bottom of member DMs comes from `APPEAL_TEXT` in `.env` (empty = hidden). Layout and wording of every embed live in `utils/embeds.py`.
+
+## Extending (automod)
+
+Add `automod/` with cogs that listen to events and call the same services: `bot.cases.create(action="automod_spam", ...)`, `bot.modlog.log_case(...)`, `bot.guard`, `core.checks`. Register them in `EXTENSIONS` in `bot.py`. `cases.action` is free text, so no migration is needed for new action types (add a label/colour in `utils/embeds.py`). Message-content filters will additionally need the Message Content intent.
