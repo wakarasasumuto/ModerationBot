@@ -12,6 +12,9 @@ env/
 .env.*
 !.env.example
 
+# Evidence images
+data/evidence/*
+
 # Logs
 logs/
 *.log
