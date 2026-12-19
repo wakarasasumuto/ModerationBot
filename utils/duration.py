@@ -43,3 +43,20 @@ def format_duration(seconds: int) -> str:
         if qty:
             parts.append(f"{qty} {name}{'' if qty == 1 else 's'}")
     return ", ".join(parts) or "0 seconds"
+
+
+def stack_mute(now: int, existing_expires_at: int | None, requested_seconds: int, *, max_seconds: int) -> tuple[int, int]:
+    """Add a new temporary mute on top of the time the member already has left.
+
+    Returns ``(total_seconds_from_now, added_seconds)``. With no running mute (or one that has
+    ended) the total is just the requested time. A permanent mute can't be extended, and Discord
+    caps a timeout at ``max_seconds`` from now.
+    """
+    remaining = max(0, existing_expires_at - now) if existing_expires_at is not None else 0
+    total = remaining + requested_seconds
+    if total > max_seconds:
+        raise ModerationError(
+            f"They already have {format_duration(remaining)} of mute left, and adding {format_duration(requested_seconds)} "
+            f"would pass Discord's 28 day limit. Use a shorter time, or `permanent` for a mute that lasts until you remove it."
+        )
+    return total, requested_seconds if remaining else 0

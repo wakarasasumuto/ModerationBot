@@ -11,7 +11,7 @@ Production-oriented Discord moderation bot: Python 3.11+, discord.py 2.x, SQLite
 | Cases | `core/cases.py` | Sequential per-guild case IDs, warnings, active mutes, audit trail (all transactional) |
 | Logging | `core/modlog.py` | Embeds to the log channel; never raises |
 | Scheduler | `core/scheduler.py` | Expires temporary mutes, renews permanent ones, catches up after downtime |
-| UI | `core/case_ui.py`, `utils/pagination.py`, `utils/views.py` | Buttons, select menus, modals; owner-only, permission re-checked on click |
+| UI | `core/case_ui.py`, `core/appeal_ui.py`, `utils/pagination.py`, `utils/views.py` | Buttons, select menus, modals; owner-only, permission re-checked on click |
 | Storage | `database/` | Single serialised aiosqlite connection, `transaction()`, versioned migrations |
 
 Flow of a moderation command: global `defer` (3-second safety) → permission check → target validation (self / bot / server owner / role hierarchy / bot hierarchy / bot permissions) → per-target action guard (no double execution) → Discord API call → DB transaction → log embed → ephemeral reply. DMs are sent best-effort and retracted if the action then fails.
@@ -24,7 +24,7 @@ Notes: `core/modlog.py` is named so to avoid clashing with Python's `logging`. W
 
 ## Permission system
 
-Keys: `ban unban kick softban mute unmute purge slowmode warn warnings modlogs warnings.remove warnings.clear warnings.edit modlogs.edit modlogs.delete config`.
+Keys: `ban unban kick softban mute unmute purge slowmode warn warnings modlogs warnings.remove warnings.clear warnings.edit modlogs.edit modlogs.delete appeals config`.
 
 1. Put role IDs in `.env` (`ROLE_HEAD_ADMIN`, `ROLE_ADMINISTRATOR`, `ROLE_MODERATOR`, `ROLE_TRIAL_MODERATOR`, comma-separated).
 2. Change what a tier may do in `TIER_PERMISSIONS` in `config.py`.
@@ -58,6 +58,7 @@ Automated offline tests: `python -m unittest discover -s tests -v`
 - [ ] `/unban <id>`: works; unbanned non-banned ID is refused; ban case becomes "Lifted"
 - [ ] `/kick`; `/softban` (user removed, messages deleted, NOT banned afterwards, DM received)
 - [ ] `/mute 10s`, `5m`, `1h`, `28d`; `29d` refused; `abc` refused; `permanent` works
+- [ ] `/mute 10m` then `/mute 5m` on the same member → they now have ~15m left (case shows "Extended"); a second `/mute` on a permanent mute is refused; a new `permanent` mute replaces a timed one
 - [ ] Mute expiry: `/mute 1m`, wait ≤ 90 s → timeout removed, automatic "Unmute" case + log entry
 - [ ] Restart bot during a mute; mute still tracked; one that expired while offline is closed on startup
 - [ ] Remove a timeout through Discord's member menu → "Mute removed outside the bot" log, permanent mute not re-applied
@@ -102,6 +103,16 @@ Back up `data/moderation.db` (SQLite WAL: use `sqlite3 data/moderation.db ".back
 * `/warn`, `/ban`, `/kick`, `/softban` and `/mute` accept up to three image attachments (`evidence`, `evidence_2`, `evidence_3`; PNG/JPG/GIF/WEBP, 8 MB each). They are stored under `data/evidence/` (back this folder up together with the database), posted with the case in the moderation log, and shown again in `/modlogs`, `/warnings` and `/case`. Deleting a case deletes its evidence.
 * Confirmations for punishments are posted publicly in the channel (`PUBLIC_REPLIES=true`); errors, `/modlogs`, `/warnings` and `/config` stay private. Set `PUBLIC_REPLIES=false` to make everything private again.
 * Embeds show the member's and moderator's profile pictures; DMs show the server icon.
+
+## Appeals
+
+1. A staff member with `config` runs `/channel appeals #appeals` (run it without a channel to turn appeals off).
+2. From then on every **ban** and **mute** DM has an **Appeal** button. The member fills in a short form (what happened, why it should be lifted, optional extra info) and it is posted in the appeals channel as an embed with **Accept**, **Deny** and **Punishment log** buttons.
+3. **Accept** unbans / unmutes the member (recorded as a normal unban / unmute case that mentions the appeal). **Deny** keeps the punishment. Both ask for an optional message that is sent to the member by DM, and both update the staff message so it can't be answered twice.
+4. **Punishment log** opens the member's `/modlogs` (needs `modlogs`).
+5. After a **denied** appeal the member can't appeal again for 14 days (`APPEAL_COOLDOWN_SECONDS` in `config.py`). One pending appeal per member; accepted appeals have no cooldown.
+
+Permissions: answering needs `appeals` (administrators and moderators by default). Accepting a ban appeal additionally needs `unban`, accepting a mute appeal needs `unmute`, so by default moderators can answer mute appeals and administrators both. The buttons keep working after restarts. Members who were punished *before* appeals were switched on have no button in their old DMs; the button always refers to the member's *current* ban / mute.
 
 ## Event logs
 

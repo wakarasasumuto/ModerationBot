@@ -14,6 +14,7 @@ import discord
 from utils.duration import format_duration
 
 if TYPE_CHECKING:
+    from core.appeals import Appeal
     from core.cases import Case
 
 Field = tuple[str, str, bool]
@@ -158,6 +159,8 @@ def detail_fields(case: "Case") -> list[Field]:
             fields.append(("Ends", f"{ts(case.expires_at, 'f')} ({ts(case.expires_at, 'R')})", True))
         else:
             fields.append(("Duration", "Permanent", True))
+        if meta.get("extended_from") and meta.get("added_seconds"):
+            fields.append(("Extended", f"+{format_duration(int(meta['added_seconds']))} on top of mute #{meta['extended_from']}", True))
     if case.action == "purge":
         if meta.get("channel_id"):
             fields.append(("Channel", f"<#{meta['channel_id']}>", True))
@@ -294,8 +297,13 @@ def dm_embed(
     permanent: bool = False,
     case_id: int | None = None,
     note: str | None = None,
+    appealable: bool = False,
 ) -> discord.Embed:
-    """DM sent to the affected member: facts first, one appeal line."""
+    """DM sent to the affected member: facts first, one appeal line.
+
+    With ``appealable`` the message carries an Appeal button, so the footer points to it
+    instead of the generic ``APPEAL_TEXT``.
+    """
     embed = discord.Embed(
         title=_DM_TITLES.get(action, "Moderation notice from {guild}").format(guild=guild.name),
         description=note or _DM_DEFAULT_NOTES.get(action),
@@ -310,7 +318,83 @@ def dm_embed(
             embed.add_field(name="Duration", value=format_duration(duration or 0), inline=True)
             embed.add_field(name="Ends", value=f"{ts(expires_at, 'f')} ({ts(expires_at, 'R')})", inline=True)
     embed.add_field(name="Reason", value=truncate(reason, 1024), inline=False)
-    footer = [part for part in (appeal_text(), f"Case #{case_id}" if case_id is not None else "") if part]
+    appeal_line = "Think this is a mistake? Use the Appeal button below." if appealable else appeal_text()
+    footer = [part for part in (appeal_line, f"Case #{case_id}" if case_id is not None else "") if part]
     if footer:
         embed.set_footer(text=truncate(" · ".join(footer), 2048))
+    return embed
+
+
+# ── appeals ──────────────────────────────────────────────────────────
+APPEAL_ANSWER_LABELS: tuple[tuple[str, str], ...] = (
+    ("story", "Their side of what happened"),
+    ("why", "Why it should be lifted"),
+    ("extra", "Additional information"),
+)
+
+
+def appeal_embed(appeal: "Appeal", case: "Case | None", *, user: object | None = None) -> discord.Embed:
+    """The message staff see in the appeals channel (also re-rendered after a decision)."""
+    color = {"pending": COLORS["warn"], "accepted": COLORS["success"], "denied": COLORS["error"]}.get(
+        appeal.status, COLORS["info"]
+    )
+    embed = discord.Embed(
+        title=f"{appeal.kind.title()} appeal · Appeal #{appeal.id}", color=color, timestamp=_dt(appeal.created_at)
+    )
+    set_actor(embed, user, fallback=f"User {appeal.user_id}")
+    if user is not None:
+        embed.set_thumbnail(url=avatar_of(user))
+    embed.add_field(name="Member", value=f"{mention(appeal.user_id)}\n`{appeal.user_id}`", inline=True)
+    if case is not None:
+        embed.add_field(name="Punishment", value=f"{label_action(case.action)} · Case #{case.case_id}", inline=True)
+        embed.add_field(name="Moderator", value=mention(case.moderator_id), inline=True)
+        embed.add_field(name="Punished", value=f"{ts(case.created_at, 'f')} ({ts(case.created_at, 'R')})", inline=True)
+        for name, value, inline in detail_fields(case):
+            if name in {"Duration", "Ends"}:
+                embed.add_field(name=name, value=value, inline=inline)
+        embed.add_field(name="Original reason", value=truncate(case.reason, 1024), inline=False)
+    else:
+        embed.add_field(name="Punishment", value=f"Case #{appeal.case_id} (no longer available)", inline=True)
+    for key, label in APPEAL_ANSWER_LABELS:
+        value = (appeal.answers.get(key) or "").strip()
+        if value:
+            embed.add_field(name=label, value=truncate(value, 1024), inline=False)
+
+    if appeal.status == "pending":
+        embed.add_field(name="Status", value="Waiting for review", inline=True)
+    else:
+        verb = "Accepted" if appeal.status == "accepted" else "Denied"
+        when = f" · {ts(appeal.decided_at, 'R')}" if appeal.decided_at else ""
+        by = f"by {mention(appeal.decided_by)}" if appeal.decided_by else ""
+        embed.add_field(name="Status", value=f"{verb} {by}{when}".strip(), inline=False)
+        if appeal.decision_note:
+            embed.add_field(name="Staff note", value=truncate(appeal.decision_note, 1024), inline=False)
+    embed.set_footer(text=f"Member ID {appeal.user_id}")
+    return embed
+
+
+def appeal_result_dm(
+    guild: discord.Guild, appeal: "Appeal", *, accepted: bool, note: str | None, retry_at: int | None
+) -> discord.Embed:
+    """DM telling the member how staff decided."""
+    if accepted:
+        text = (
+            f"You have been unbanned from **{guild.name}** and can rejoin the server."
+            if appeal.kind == "ban"
+            else f"Your mute in **{guild.name}** has been lifted."
+        )
+    else:
+        text = f"The staff team of **{guild.name}** reviewed your {appeal.kind} appeal and decided to keep it in place."
+    embed = discord.Embed(
+        title="Your appeal was accepted" if accepted else "Your appeal was denied",
+        description=text,
+        color=COLORS["success"] if accepted else COLORS["error"],
+        timestamp=datetime.now(timezone.utc),
+    )
+    embed.set_author(name=guild.name, icon_url=guild.icon.url if guild.icon else None)
+    if note:
+        embed.add_field(name="Message from staff", value=truncate(note, 1024), inline=False)
+    if not accepted and retry_at is not None:
+        embed.add_field(name="Appeal again", value=f"{ts(retry_at, 'f')} ({ts(retry_at, 'R')})", inline=False)
+    embed.set_footer(text=f"Appeal #{appeal.id}")
     return embed

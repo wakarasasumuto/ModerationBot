@@ -27,11 +27,15 @@ def audit_reason(moderator: discord.abc.User, reason: str) -> str:
     return embeds.truncate(f"{moderator.name} ({moderator.id}): {reason}", 512)
 
 
-async def notify_target(user: discord.abc.User, embed: discord.Embed) -> discord.Message | None:
+async def notify_target(
+    user: discord.abc.User, embed: discord.Embed, *, view: discord.ui.View | None = None
+) -> discord.Message | None:
     """DM ``user``.  Returns the sent message, or None when DMs are closed / the user is a bot."""
     if getattr(user, "bot", False):
         return None
     try:
+        if view is not None:
+            return await user.send(embed=embed, view=view)
         return await user.send(embed=embed)
     except (discord.Forbidden, discord.HTTPException):
         return None
