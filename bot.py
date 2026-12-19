@@ -17,14 +17,19 @@ from config import BASE_DIR, ConfigError, Settings, load_settings
 from core.cases import CaseService
 from core.checks import ActionGuard
 from core.errors import ModerationError, PermissionDenied
+from core.evidence import EvidenceService
 from core.modlog import ModLogger
 from core.permissions import PermissionManager
 from core.scheduler import MuteScheduler
 from database.manager import Database
 from utils import embeds
-from utils.responses import respond
+from utils.responses import respond, respond_error
 
 log = logging.getLogger("modbot")
+
+# Commands whose confirmation is posted publicly in the channel (everything else is private).
+PUBLIC_COMMANDS = frozenset({"ban", "unban", "kick", "softban", "mute", "unmute", "warn", "purge", "slowmode"})
+MESSAGE_CACHE_SIZE = 10_000  # needed to show the old text of edited / deleted messages
 
 EXTENSIONS: tuple[str, ...] = (
     "cogs.ban",
@@ -37,6 +42,7 @@ EXTENSIONS: tuple[str, ...] = (
     "cogs.warnings",
     "cogs.modlogs",
     "cogs.settings",
+    "cogs.eventlogs",
     # Future: "automod.<module>" extensions plug in here - see README "Extending".
 )
 
@@ -66,8 +72,11 @@ class ModTree(app_commands.CommandTree):
             await respond(interaction, embed=embeds.error_embed("Moderation commands only work inside a server."))
             return False
         # Acknowledge immediately: Discord gives only 3 seconds for the first response.
+        bot = cast("ModBot", interaction.client)
+        public = bot.settings.public_replies and str(interaction.data.get("name", "")) in PUBLIC_COMMANDS  # type: ignore[union-attr]
+        interaction.extras["public_defer"] = public
         try:
-            await interaction.response.defer(ephemeral=True, thinking=True)
+            await interaction.response.defer(ephemeral=not public, thinking=True)
         except discord.HTTPException:
             log.warning("Could not acknowledge interaction %s (expired?)", interaction.id)
             return False
@@ -114,13 +123,14 @@ class ModTree(app_commands.CommandTree):
                         ("Reference", f"`{reference}` (see logs/bot.log)", True),
                     ],
                 )
-        await respond(interaction, embed=embeds.error_embed(message))
+        await respond_error(interaction, embed=embeds.error_embed(message))
 
 
 class ModBot(commands.Bot):
     def __init__(self, settings: Settings) -> None:
         intents = discord.Intents.default()
         intents.members = True  # privileged: enable "Server Members Intent" in the developer portal
+        intents.message_content = True  # privileged: enable "Message Content Intent" (message edit/delete logs)
         super().__init__(
             command_prefix=commands.when_mentioned,
             intents=intents,
@@ -128,11 +138,12 @@ class ModBot(commands.Bot):
             application_id=settings.client_id,
             allowed_mentions=discord.AllowedMentions.none(),
             help_command=None,
-            max_messages=None,
+            max_messages=MESSAGE_CACHE_SIZE,
         )
         self.settings = settings
         self.db = Database(settings.database_path)
         self.cases = CaseService(self.db)
+        self.evidence = EvidenceService(self.db, settings.evidence_dir)
         self.permissions = PermissionManager(self.db, settings)
         self.modlog = ModLogger(self)
         self.guard = ActionGuard()
@@ -201,7 +212,7 @@ def main() -> None:
         log.critical("Login failed - check DISCORD_TOKEN in your .env file.")
         sys.exit(1)
     except discord.PrivilegedIntentsRequired:
-        log.critical("Enable the 'Server Members Intent' for your bot in the Discord Developer Portal.")
+        log.critical("Enable 'Server Members Intent' AND 'Message Content Intent' for your bot in the Discord Developer Portal (Bot tab).")
         sys.exit(1)
 
 

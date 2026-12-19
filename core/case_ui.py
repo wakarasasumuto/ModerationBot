@@ -16,7 +16,9 @@ from typing import TYPE_CHECKING, Awaitable, Callable, Literal
 
 import discord
 
+from core.actions import resolve_user
 from core.cases import Action, Case
+from core.evidence import PendingEvidence, embed_image_url, to_files
 from core.errors import ModerationError
 from utils import embeds
 from utils.pagination import page_count
@@ -64,10 +66,11 @@ class _CaseSelect(discord.ui.Select):
 
 
 class _EditReasonModal(discord.ui.Modal):
-    def __init__(self, browser: "CaseBrowser", case: Case) -> None:
+    def __init__(self, browser: "CaseBrowser", case: Case, permission: str) -> None:
         super().__init__(title=f"Edit reason • Case #{case.case_id}", timeout=300)
         self.browser = browser
         self.case = case
+        self.permission = permission
         self.reason = discord.ui.TextInput(
             label="New reason",
             style=discord.TextStyle.paragraph,
@@ -79,7 +82,7 @@ class _EditReasonModal(discord.ui.Modal):
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         b = self.browser
-        if not await b.require(interaction, "modlogs.edit"):
+        if not await b.require(interaction, self.permission):
             return
         new_reason = self.reason.value.strip()
         if not new_reason:
@@ -92,6 +95,7 @@ class _EditReasonModal(discord.ui.Modal):
             return
         await b.bot.modlog.log_event(
             b.guild,
+            actor=interaction.user,
             title=f"Case #{case.case_id} reason edited",
             color=embeds.COLORS["config"],
             fields=[
@@ -131,6 +135,8 @@ class CaseBrowser(OwnedView):
         self.page = 0
         self.selected: Case | None = None
         self.can: dict[str, bool] = {}
+        self.users: dict[int, discord.abc.User] = {}
+        self.evidence: list[PendingEvidence] = []
 
     # ── data ─────────────────────────────────────────────────────────
     async def _load(self) -> None:
@@ -148,8 +154,28 @@ class CaseBrowser(OwnedView):
         elif self.single_case_id is not None and self.cases:
             self.selected = self.cases[0]
 
+    async def _prepare(self) -> None:
+        """Load profile pictures and evidence for the case being shown."""
+        for uid in (self.target_id,):
+            if uid and uid not in self.users:
+                user = await resolve_user(self.bot, uid)
+                if user is not None:
+                    self.users[uid] = user
+        if self.selected is None:
+            self.evidence = []
+            return
+        for uid in (self.selected.target_id, self.selected.moderator_id):
+            if uid and uid not in self.users:
+                user = await resolve_user(self.bot, uid)
+                if user is not None:
+                    self.users[uid] = user
+        self.evidence = await self.bot.evidence.load(self.guild.id, self.selected.case_id)
+
+    def _files(self) -> list[discord.File]:
+        return to_files(self.evidence) if self.selected is not None else []
+
     async def _load_permissions(self, member: discord.abc.User) -> None:
-        for key in ("modlogs.edit", "modlogs.delete", "warnings.remove", "warnings.clear"):
+        for key in ("modlogs.edit", "modlogs.delete", "warnings.remove", "warnings.clear", "warnings.edit"):
             self.can[key] = await self.bot.permissions.has_permission(member, key)
 
     async def require(self, interaction: discord.Interaction, key: str) -> bool:
@@ -170,7 +196,7 @@ class CaseBrowser(OwnedView):
         if self.kind == "warnings":
             title, noun = f"Warnings • {self.target_label}", "active warning"
         else:
-            title, noun = f"Moderation history • {self.target_label}", "case"
+            title, noun = f"Punishment history • {self.target_label}", "case"
         embed = discord.Embed(
             title=embeds.truncate(title, 256),
             description=f"**{total}** {noun}{'' if total == 1 else 's'}. Use the menu below to open one.",
@@ -191,11 +217,20 @@ class CaseBrowser(OwnedView):
                 lines.append("**Duration:** " + (embeds.format_duration(case.expires_at - case.created_at) if case.expires_at else "Permanent"))
             embed.add_field(name=name, value="\n".join(lines), inline=False)
         embed.set_footer(text=f"Page {self.page + 1}/{pages}")
+        target = self.users.get(self.target_id or 0)
+        if target is not None:
+            embed.set_thumbnail(url=embeds.avatar_of(target))
         return embed
 
     def detail_embed(self) -> discord.Embed:
         assert self.selected is not None
-        embed = embeds.case_embed(self.selected)
+        embed = embeds.case_embed(
+            self.selected,
+            target=self.users.get(self.selected.target_id or 0),
+            moderator=self.users.get(self.selected.moderator_id),
+            evidence_url=embed_image_url(self.evidence),
+            evidence_count=len(self.evidence),
+        )
         if self.kind == "warnings":
             embed.title = f"Warning {self._numbering(self.selected)} • Case #{self.selected.case_id}"
         return embed
@@ -227,6 +262,8 @@ class CaseBrowser(OwnedView):
         if self.single_case_id is None:
             self.add_item(_button("Back", discord.ButtonStyle.secondary, self._back, row=0))
         if self.kind == "warnings":
+            if self.can.get("warnings.edit"):
+                self.add_item(_button("Edit reason", discord.ButtonStyle.primary, self._edit, row=0))
             if self.can.get("warnings.remove"):
                 self.add_item(_button("Remove warning", discord.ButtonStyle.danger, self._remove_warning, row=0))
             return
@@ -246,19 +283,21 @@ class CaseBrowser(OwnedView):
             text = (
                 f"Case #{self.single_case_id} doesn't exist."
                 if self.single_case_id is not None
-                else f"No {'active warnings' if self.kind == 'warnings' else 'moderation history'} found for {self.target_label}."
+                else f"No {'active warnings' if self.kind == 'warnings' else 'punishments'} found for {self.target_label}."
             )
             await respond(interaction, embed=embeds.info_embed(text))
             return
         await self._load_permissions(interaction.user)
+        await self._prepare()
         self._render()
         self.origin = interaction
-        await interaction.followup.send(embed=self.current_embed(), view=self, ephemeral=True)
+        await interaction.followup.send(embed=self.current_embed(), view=self, files=self._files(), ephemeral=True)
 
     # ── navigation callbacks ─────────────────────────────────────────
     async def _redraw(self, interaction: discord.Interaction) -> None:
+        await self._prepare()
         self._render()
-        await interaction.response.edit_message(embed=self.current_embed(), view=self)
+        await interaction.response.edit_message(embed=self.current_embed(), view=self, attachments=self._files())
 
     async def _noop(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer()
@@ -289,16 +328,17 @@ class CaseBrowser(OwnedView):
         if not self.cases:
             await self._finish_empty(interaction)
             return
+        await self._prepare()
         self._render()
-        await interaction.response.edit_message(embed=self.current_embed(), view=self)
+        await interaction.response.edit_message(embed=self.current_embed(), view=self, attachments=self._files())
 
     async def _finish_empty(self, interaction: discord.Interaction | None) -> None:
         embed = embeds.info_embed("Nothing left to show.")
         self.stop()
         if interaction is not None and not interaction.response.is_done():
-            await interaction.response.edit_message(embed=embed, view=None)
+            await interaction.response.edit_message(embed=embed, view=None, attachments=[])
         elif self.origin is not None:
-            await self.origin.edit_original_response(embed=embed, view=None)
+            await self.origin.edit_original_response(embed=embed, view=None, attachments=[])
 
     async def _edit_origin(self) -> None:
         """Redraw the browser message after a change that went through a confirmation prompt."""
@@ -306,18 +346,20 @@ class CaseBrowser(OwnedView):
         if not self.cases:
             await self._finish_empty(None)
             return
+        await self._prepare()
         self._render()
         if self.origin is not None:
             try:
-                await self.origin.edit_original_response(embed=self.current_embed(), view=self)
+                await self.origin.edit_original_response(embed=self.current_embed(), view=self, attachments=self._files())
             except discord.HTTPException:
                 log.warning("Could not refresh the case browser message", exc_info=True)
 
     # ── management callbacks ─────────────────────────────────────────
     async def _edit(self, interaction: discord.Interaction) -> None:
-        if self.selected is None or not await self.require(interaction, "modlogs.edit"):
+        key = "warnings.edit" if self.kind == "warnings" else "modlogs.edit"
+        if self.selected is None or not await self.require(interaction, key):
             return
-        await interaction.response.send_modal(_EditReasonModal(self, self.selected))
+        await interaction.response.send_modal(_EditReasonModal(self, self.selected, key))
 
     async def _toggle_active(self, interaction: discord.Interaction) -> None:
         if self.selected is None or not await self.require(interaction, "modlogs.edit"):
@@ -330,6 +372,7 @@ class CaseBrowser(OwnedView):
             return
         await self.bot.modlog.log_event(
             self.guild,
+            actor=interaction.user,
             title=f"Warning #{case.case_id} {'restored' if target_state else 'revoked'}",
             color=embeds.COLORS["config"],
             fields=[
@@ -352,6 +395,7 @@ class CaseBrowser(OwnedView):
             return
         await self.bot.modlog.log_event(
             self.guild,
+            actor=interaction.user,
             title=f"Warning removed • Case #{case.case_id}",
             color=embeds.COLORS["config"],
             fields=[
@@ -390,11 +434,13 @@ class CaseBrowser(OwnedView):
             return
         try:
             case = await self.bot.cases.delete(self.guild.id, case_id, interaction.user.id)
+            await self.bot.evidence.delete_for_case(self.guild.id, case_id)
         except ModerationError as exc:
             await interaction.edit_original_response(content=f"{exc.message}", view=None)
             return
         await self.bot.modlog.log_event(
             self.guild,
+            actor=interaction.user,
             title=f"Case #{case.case_id} deleted",
             color=embeds.COLORS["config"],
             fields=[
@@ -421,6 +467,7 @@ class CaseBrowser(OwnedView):
         cleared = await self.bot.cases.revoke_all_warnings(self.guild.id, self.target_id or 0, interaction.user.id)
         await self.bot.modlog.log_event(
             self.guild,
+            actor=interaction.user,
             title="Warnings reset",
             color=embeds.COLORS["config"],
             fields=[

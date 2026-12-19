@@ -69,6 +69,7 @@ class Database:
         self.migrations_dir = migrations_dir or here / "migrations"
         self._conn: aiosqlite.Connection | None = None
         self._lock = asyncio.Lock()
+        self._settings_cache: dict[tuple[int, str], int | None] = {}
 
     # ── lifecycle ────────────────────────────────────────────────────
     async def connect(self) -> None:
@@ -182,3 +183,25 @@ class Database:
             "updated_at = excluded.updated_at",
             (guild_id, channel_id, int(time.time())),
         )
+
+    # ── generic guild settings (log channels, ticket roles, ...) ─────
+    async def get_setting(self, guild_id: int, key: str) -> int | None:
+        cache_key = (guild_id, key)
+        if cache_key in self._settings_cache:
+            return self._settings_cache[cache_key]
+        row = await self.fetchone("SELECT value FROM guild_settings WHERE guild_id = ? AND key = ?", (guild_id, key))
+        value = int(row["value"]) if row and row["value"] is not None else None
+        self._settings_cache[cache_key] = value
+        return value
+
+    async def set_setting(self, guild_id: int, key: str, value: int | None) -> None:
+        """Store a value; ``None`` removes the setting."""
+        if value is None:
+            await self.execute("DELETE FROM guild_settings WHERE guild_id = ? AND key = ?", (guild_id, key))
+        else:
+            await self.execute(
+                "INSERT INTO guild_settings (guild_id, key, value) VALUES (?, ?, ?) "
+                "ON CONFLICT(guild_id, key) DO UPDATE SET value = excluded.value",
+                (guild_id, key, value),
+            )
+        self._settings_cache[(guild_id, key)] = value

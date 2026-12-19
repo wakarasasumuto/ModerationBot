@@ -24,7 +24,7 @@ Notes: `core/modlog.py` is named so to avoid clashing with Python's `logging`. W
 
 ## Permission system
 
-Keys: `ban unban kick softban mute unmute purge slowmode warn warnings modlogs warnings.remove warnings.clear modlogs.edit modlogs.delete config`.
+Keys: `ban unban kick softban mute unmute purge slowmode warn warnings modlogs warnings.remove warnings.clear warnings.edit modlogs.edit modlogs.delete config`.
 
 1. Put role IDs in `.env` (`ROLE_HEAD_ADMIN`, `ROLE_ADMINISTRATOR`, `ROLE_MODERATOR`, `ROLE_TRIAL_MODERATOR`, comma-separated).
 2. Change what a tier may do in `TIER_PERMISSIONS` in `config.py`.
@@ -35,7 +35,7 @@ Keys: `ban unban kick softban mute unmute purge slowmode warn warnings modlogs w
 ## Setup
 
 1. https://discord.com/developers/applications → **New Application** → copy the **Application ID** (`CLIENT_ID`).
-2. **Bot** tab → **Reset Token** (`DISCORD_TOKEN`) → enable **Server Members Intent** (required). Message Content is *not* needed.
+2. **Bot** tab → **Reset Token** (`DISCORD_TOKEN`) → enable **Server Members Intent** and **Message Content Intent** (both required; the latter is used to show the text of edited / deleted messages in the message log).
 3. Invite URL (scopes `bot applications.commands`; permissions: View Channels, Send Messages, Embed Links, Read Message History, Manage Messages, Manage Channels, Manage Threads, Kick Members, Ban Members, Moderate Members):
    `https://discord.com/oauth2/authorize?client_id=YOUR_CLIENT_ID&scope=bot+applications.commands&permissions=1391569497110`
 4. **Move the bot's role above every role it should moderate** (Server Settings → Roles).
@@ -73,6 +73,10 @@ Automated offline tests: `python -m unittest discover -s tests -v`
 - [ ] Remove the bot's Embed Links in the log channel → commands still work, reply warns that logging failed
 - [ ] DMs closed on target → action succeeds, reply says DM failed
 - [ ] `/config grant` a role `warn`, test it; `/config revoke`
+- [ ] `/warn` with an image evidence: appears in the channel reply, the log channel and `/modlogs` (detail view)
+- [ ] `/warnings` -> open a warning -> **Edit reason** changes it and logs the edit
+- [ ] Punishment confirmations are normal channel messages (no "Dismiss message"); a denied command's error is private
+- [ ] `/logs messages` + `/logs members`: edit and delete a message, join/leave with an alt account
 - [ ] Stop and restart the bot: all cases/warnings/config still there
 
 ## Deployment
@@ -92,6 +96,16 @@ User=modbot
 WantedBy=multi-user.target
 ```
 Back up `data/moderation.db` (SQLite WAL: use `sqlite3 data/moderation.db ".backup backup.db"`). Logs go to `logs/bot.log` (rotating). Once commands are registered you can set `SYNC_COMMANDS=false`. Keep `.env` out of git.
+
+## Evidence, avatars and replies
+
+* `/warn`, `/ban`, `/kick`, `/softban` and `/mute` accept up to three image attachments (`evidence`, `evidence_2`, `evidence_3`; PNG/JPG/GIF/WEBP, 8 MB each). They are stored under `data/evidence/` (back this folder up together with the database), posted with the case in the moderation log, and shown again in `/modlogs`, `/warnings` and `/case`. Deleting a case deletes its evidence.
+* Confirmations for punishments are posted publicly in the channel (`PUBLIC_REPLIES=true`); errors, `/modlogs`, `/warnings` and `/config` stay private. Set `PUBLIC_REPLIES=false` to make everything private again.
+* Embeds show the member's and moderator's profile pictures; DMs show the server icon.
+
+## Event logs
+
+`/logs messages #channel` (edits, deletions, bulk deletions with a text file of the cached messages) and `/logs members #channel` (joins with account age, leaves with roles and any kick/ban case). Run the command without a channel to switch a log off; `/logs status` lists all log channels. Both need the `config` permission. Messages sent before the bot started can't show their old text.
 
 ## Customising messages
 

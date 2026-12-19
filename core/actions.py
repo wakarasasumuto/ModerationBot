@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Iterable, TypeVar, c
 import discord
 
 from core.cases import Case
+from core.evidence import PendingEvidence, embed_image_url, to_files
 from core.checks import check_basic_target, check_hierarchy, ensure_bot_permissions, resolve_member
 from core.errors import BotPermissionError, DatabaseError, HierarchyError, ModerationError
 from utils import embeds
@@ -113,6 +114,17 @@ async def persist(awaitable: Awaitable[T]) -> T:
         ) from exc
 
 
+async def resolve_user(bot: "ModBot", user_id: int) -> discord.User | None:
+    """Look a user up (cache first, then the API). Used to show profile pictures for stored cases."""
+    user = bot.get_user(user_id)
+    if user is not None:
+        return user
+    try:
+        return await bot.fetch_user(user_id)
+    except discord.HTTPException:
+        return None
+
+
 async def finish_action(
     bot: "ModBot",
     interaction: discord.Interaction,
@@ -122,12 +134,25 @@ async def finish_action(
     moderator: discord.abc.User,
     dm_sent: bool | None = None,
     extra_fields: Iterable[Field] = (),
+    evidence: list[PendingEvidence] | None = None,
 ) -> None:
-    """Post the case to the log channel and answer the moderator."""
+    """Store evidence, post the case to the log channel and answer in the channel."""
     assert interaction.guild is not None
     extra = list(extra_fields)
-    logged = await bot.modlog.log_case(interaction.guild, case, target=target, moderator=moderator, extra_fields=extra)
-    embed = embeds.action_result_embed(
-        case, target_label=embeds.label_for(target), dm_sent=dm_sent, logged=logged, extra_fields=extra
+    evidence = evidence or []
+    if evidence:
+        try:
+            await bot.evidence.save(interaction.guild.id, case.case_id, evidence)
+        except Exception:
+            log.exception("Could not store evidence for case %s", case.case_id)
+            extra.append(("Evidence", "The images could not be stored, but the case was recorded.", False))
+    url = embed_image_url(evidence)
+    logged = await bot.modlog.log_case(
+        interaction.guild, case, target=target, moderator=moderator, extra_fields=extra,
+        evidence_url=url, evidence_count=len(evidence), files=to_files(evidence),
     )
-    await respond(interaction, embed=embed)
+    embed = embeds.action_result_embed(
+        case, target=target, moderator=moderator, dm_sent=dm_sent, logged=logged,
+        extra_fields=extra, evidence_url=url, evidence_count=len(evidence),
+    )
+    await respond(interaction, embed=embed, files=to_files(evidence) or None)

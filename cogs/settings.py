@@ -48,6 +48,7 @@ class ConfigCog(commands.GroupCog, name="config", description="Configure the mod
         )
         posted = await self.bot.modlog.log_event(
             guild,
+            actor=moderator,
             title="Log channel changed",
             fields=[("Changed by", embeds.user_line(moderator.id, moderator.name), True), ("New channel", where, True)],
         )
@@ -90,6 +91,7 @@ class ConfigCog(commands.GroupCog, name="config", description="Configure the mod
         verb = "granted" if grant else "revoked"
         await self.bot.modlog.log_event(
             guild,
+            actor=moderator,
             title=f"Permission {verb}",
             fields=[
                 ("Changed by", embeds.user_line(moderator.id, moderator.name), True),
