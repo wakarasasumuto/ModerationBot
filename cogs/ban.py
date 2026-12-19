@@ -7,6 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from core.appeal_ui import appeal_dm_view
 from core.actions import api_action, audit_reason, discard_dm, finish_action, notify_target, persist, prepare_target
 from core.cases import Action
 from core.checks import require_permission
@@ -64,7 +65,10 @@ class BanCog(commands.Cog):
             # DM first (afterwards they share no server with the bot), undo it if the ban fails.
             dm_message = None
             if isinstance(target, discord.Member):
-                dm_message = await notify_target(target, embeds.dm_embed(guild, "ban", reason))
+                appeal_view = await appeal_dm_view(self.bot, guild, "ban")
+                dm_message = await notify_target(
+                    target, embeds.dm_embed(guild, "ban", reason, appealable=appeal_view is not None), view=appeal_view
+                )
             try:
                 async with api_action(self.bot, interaction, "ban", user.id):
                     await guild.ban(

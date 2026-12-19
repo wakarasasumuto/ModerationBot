@@ -8,6 +8,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from config import PERMISSION_KEYS, TIER_LABELS, TIER_ORDER, TIER_PERMISSIONS
+from core.appeals import APPEAL_CHANNEL_KEY
 from core.checks import require_permission
 from core.errors import ModerationError
 from utils import embeds
@@ -141,6 +142,8 @@ class ConfigCog(commands.GroupCog, name="config", description="Configure the mod
             value=(f"<#{channel_id}>" if channel else (f"<#{channel_id}> (unavailable)" if channel_id else "Not configured")),
             inline=False,
         )
+        appeals_id = await self.bot.db.get_setting(guild.id, APPEAL_CHANNEL_KEY)
+        embed.add_field(name="Appeals channel", value=f"<#{appeals_id}>" if appeals_id else "Not configured", inline=False)
         embed.add_field(name="Bot owner", value=f"<@{s.owner_id}>" if s.owner_id else "Not set", inline=True)
         embed.add_field(name="Server owner bypass", value="On" if s.guild_owner_bypass else "Off", inline=True)
         for tier in TIER_ORDER:

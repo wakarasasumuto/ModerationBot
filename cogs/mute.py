@@ -13,11 +13,12 @@ from discord.ext import commands
 
 from config import MAX_TIMEOUT_SECONDS
 from core.actions import api_action, audit_reason, finish_action, notify_target, persist, prepare_target
+from core.appeal_ui import appeal_dm_view
 from core.checks import require_permission
 from core.errors import ModerationError
 from core.scheduler import PERMANENT_CHUNK
 from utils import embeds
-from utils.duration import format_duration, is_permanent, parse_duration
+from utils.duration import format_duration, is_permanent, parse_duration, stack_mute
 from utils.embeds import DEFAULT_REASON
 
 if TYPE_CHECKING:
@@ -69,19 +70,37 @@ class MuteCog(commands.Cog):
                     f"Discord limits timeouts to 28 days (you asked for {format_duration(seconds)}). "
                     "Use `permanent` for a mute that lasts until you remove it."
                 )
-        expires_at = None if permanent else int(time.time()) + seconds
-        timeout_for = PERMANENT_CHUNK if permanent else timedelta(seconds=seconds)
 
         pending = await self.bot.evidence.collect([evidence, evidence_2, evidence_3])
 
         async with self.bot.guard.acquire(guild.id, target.id):
+            # A temporary mute on someone who is already muted adds to the time they have left
+            # (10m left + /mute 5m = 15m). A permanent new mute simply replaces the old one.
+            now = int(time.time())
+            added = 0
+            extended_from: int | None = None
+            if not permanent:
+                active = await self.bot.cases.get_active_mute(guild.id, target.id)
+                if active is not None and active.expires_at is None:
+                    raise ModerationError(
+                        f"{target.mention} is already muted permanently. Use `/unmute` first if you want to give a timed mute instead."
+                    )
+                if active is not None and active.expires_at > now and target.is_timed_out():
+                    seconds, added = stack_mute(now, active.expires_at, seconds, max_seconds=MAX_TIMEOUT_SECONDS)
+                    extended_from = active.case_id
+            expires_at = None if permanent else now + seconds
+            timeout_for = PERMANENT_CHUNK if permanent else timedelta(seconds=seconds)
+            metadata: dict = {"permanent": permanent, "seconds": seconds or None}
+            if extended_from is not None:
+                metadata.update(extended_from=extended_from, added_seconds=added)
+
             async with api_action(self.bot, interaction, "mute", target.id):
                 await target.timeout(timeout_for, reason=audit_reason(moderator, reason))
             try:
                 case = await persist(
                     self.bot.cases.record_mute(
                         guild_id=guild.id, target_id=target.id, moderator_id=moderator.id, reason=reason,
-                        expires_at=expires_at, metadata={"permanent": permanent, "seconds": seconds or None},
+                        expires_at=expires_at, metadata=metadata,
                     )
                 )
             except ModerationError:
@@ -91,9 +110,14 @@ class MuteCog(commands.Cog):
                     await target.timeout(None, reason="Rolled back: the mute could not be recorded")
                 raise
 
+        appeal_view = await appeal_dm_view(self.bot, guild, "mute")
         dm = await notify_target(
             target,
-            embeds.dm_embed(guild, "mute", reason, expires_at=expires_at, duration=seconds, permanent=permanent, case_id=case.case_id),
+            embeds.dm_embed(
+                guild, "mute", reason, expires_at=expires_at, duration=seconds, permanent=permanent,
+                case_id=case.case_id, appealable=appeal_view is not None,
+            ),
+            view=appeal_view,
         )
         await finish_action(
             self.bot, interaction, case, target=target, moderator=moderator, dm_sent=dm is not None, evidence=pending

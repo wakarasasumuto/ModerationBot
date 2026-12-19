@@ -36,7 +36,8 @@ PERMISSION_KEYS: tuple[str, ...] = (
     "warnings.edit",  # edit the reason of a warning
     "modlogs.edit",  # edit a case reason / revoke / restore a warning
     "modlogs.delete",  # permanently delete a case
-    "config",  # /config ... (log channel, role grants)
+    "appeals",  # deny appeals / accept mute appeals (accepting a ban appeal also needs "unban")
+    "config",  # /config ... (log channel, role grants) and /channel ...
 )
 
 # ── Staff tiers ──────────────────────────────────────────────────────
@@ -64,14 +65,17 @@ TIER_PERMISSIONS: dict[str, frozenset[str]] = {
         {
             "ban", "unban", "kick", "softban", "mute", "unmute", "purge", "slowmode",
             "warn", "warnings", "modlogs",
-            "warnings.remove", "warnings.clear", "warnings.edit", "modlogs.edit",
+            "warnings.remove", "warnings.clear", "warnings.edit", "modlogs.edit", "appeals",
         }
     ),
     "moderator": frozenset(
-        {"kick", "mute", "unmute", "purge", "slowmode", "warn", "warnings", "modlogs", "warnings.remove", "warnings.edit"}
+        {"kick", "mute", "unmute", "purge", "slowmode", "warn", "warnings", "modlogs", "warnings.remove", "warnings.edit", "appeals"}
     ),
     "trial_moderator": frozenset({"warn", "warnings", "modlogs", "purge"}),
 }
+
+# After a denied appeal the member must wait this long before appealing again.
+APPEAL_COOLDOWN_SECONDS = 14 * 24 * 60 * 60
 
 # Discord hard limits
 MAX_TIMEOUT_SECONDS = 28 * 24 * 60 * 60
