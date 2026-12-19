@@ -1,8 +1,15 @@
-"""Posting moderation events to the configured log channel (never raises)."""
+"""Posting events to the configured log channels (never raises).
+
+Three kinds of log channel exist per server:
+
+* ``moderation`` - punishments and case management (``/config logchannel``)
+* ``messages``   - message edits / deletions        (``/logs messages``)
+* ``members``    - joins / leaves                    (``/logs members``)
+"""
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Iterable
+from typing import TYPE_CHECKING, Iterable, Literal
 
 import discord
 
@@ -15,21 +22,27 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+Kind = Literal["moderation", "messages", "members"]
+SETTING_KEYS: dict[str, str] = {"messages": "log.messages", "members": "log.members"}
+
 
 class ModLogger:
     def __init__(self, bot: "ModBot") -> None:
         self.bot = bot
 
-    async def channel_id_for(self, guild_id: int) -> int | None:
+    async def channel_id_for(self, guild_id: int, kind: Kind = "moderation") -> int | None:
         try:
+            if kind != "moderation":
+                return await self.bot.db.get_setting(guild_id, SETTING_KEYS[kind])
             stored = await self.bot.db.get_log_channel(guild_id)
         except Exception:  # database problems must never block moderation
-            log.exception("Could not read the log channel setting")
+            log.exception("Could not read the %s log channel setting", kind)
             stored = None
         return stored or self.bot.settings.log_channel_id
 
-    async def resolve_channel(self, guild: discord.Guild) -> discord.abc.Messageable | None:
-        channel_id = await self.channel_id_for(guild.id)
+    async def resolve_channel(self, guild: discord.Guild, channel_id: int | None = None) -> discord.abc.Messageable | None:
+        if channel_id is None:
+            channel_id = await self.channel_id_for(guild.id)
         if channel_id is None:
             return None
         channel = guild.get_channel_or_thread(channel_id)
@@ -44,24 +57,40 @@ class ModLogger:
             return None
         return channel
 
-    async def send(self, guild: discord.Guild, embed: discord.Embed) -> bool:
+    async def send(
+        self,
+        guild: discord.Guild,
+        embed: discord.Embed,
+        *,
+        channel_id: int | None = None,
+        files: list[discord.File] | None = None,
+    ) -> bool:
         """Post ``embed``; returns False (after logging why) if it could not be delivered."""
         try:
-            channel = await self.resolve_channel(guild)
+            channel = await self.resolve_channel(guild, channel_id)
             if channel is None:
                 return False
             perms = channel.permissions_for(guild.me)  # type: ignore[union-attr]
             if not (perms.view_channel and perms.send_messages and perms.embed_links):
                 log.warning("Missing View/Send/Embed permissions in log channel for guild %s", guild.id)
                 return False
-            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+            kwargs: dict = {"embed": embed, "allowed_mentions": discord.AllowedMentions.none()}
+            if files:
+                kwargs["files"] = files
+            await channel.send(**kwargs)
             return True
         except discord.HTTPException:
-            log.warning("Failed to post to the log channel of guild %s", guild.id, exc_info=True)
+            log.warning("Failed to post to a log channel of guild %s", guild.id, exc_info=True)
             return False
         except Exception:
-            log.exception("Unexpected error while posting to the log channel of guild %s", guild.id)
+            log.exception("Unexpected error while posting to a log channel of guild %s", guild.id)
             return False
+
+    async def send_kind(self, guild: discord.Guild, kind: Kind, embed: discord.Embed, *, files: list[discord.File] | None = None) -> bool:
+        channel_id = await self.channel_id_for(guild.id, kind)
+        if channel_id is None:
+            return False
+        return await self.send(guild, embed, channel_id=channel_id, files=files)
 
     async def log_case(
         self,
@@ -71,16 +100,17 @@ class ModLogger:
         target: discord.abc.User | None = None,
         moderator: discord.abc.User | None = None,
         extra_fields: Iterable[Field] = (),
+        evidence_url: str | None = None,
+        evidence_count: int = 0,
+        files: list[discord.File] | None = None,
     ) -> bool:
         embed = embeds.case_embed(
-            case,
-            target_name=getattr(target, "name", None),
-            moderator_name=getattr(moderator, "name", None),
-            include_status=False,
+            case, target=target, moderator=moderator, include_status=False,
+            evidence_url=evidence_url, evidence_count=evidence_count,
         )
         for name, value, inline in extra_fields:
             embed.add_field(name=name, value=embeds.truncate(value, 1024), inline=inline)
-        return await self.send(guild, embed)
+        return await self.send(guild, embed, files=files)
 
     async def log_event(
         self,
@@ -90,8 +120,11 @@ class ModLogger:
         color: int | None = None,
         description: str | None = None,
         fields: Iterable[Field] = (),
+        actor: discord.abc.User | None = None,
     ) -> bool:
-        embed = embeds.event_embed(title, color=color or embeds.COLORS["config"], description=description, fields=fields)
+        embed = embeds.event_embed(
+            title, color=color or embeds.COLORS["config"], description=description, fields=fields, actor=actor
+        )
         return await self.send(guild, embed)
 
     async def log_failure(
@@ -105,11 +138,11 @@ class ModLogger:
     ) -> bool:
         fields: list[Field] = [
             ("Action", embeds.label_action(action), True),
-            ("Moderator", embeds.user_line(moderator.id, getattr(moderator, "name", None)), True),
+            ("Moderator", embeds.mention(moderator.id), True),
         ]
         if target_id is not None:
-            fields.append(("Target", embeds.user_line(target_id), True))
+            fields.append(("Target", embeds.mention(target_id), True))
         fields.append(("Error", error, False))
         return await self.log_event(
-            guild, title="Moderation action failed", color=embeds.COLORS["failure"], fields=fields
+            guild, title="Moderation action failed", color=embeds.COLORS["failure"], fields=fields, actor=moderator
         )

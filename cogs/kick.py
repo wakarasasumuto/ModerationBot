@@ -1,7 +1,7 @@
 """/kick"""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 import discord
 from discord import app_commands
@@ -25,17 +25,25 @@ class KickCog(commands.Cog):
     @app_commands.command(name="kick", description="Kick a member from the server")
     @app_commands.describe(user="The member to kick", reason="Why they are being kicked")
     @app_commands.guild_only()
+    @app_commands.describe(
+        evidence="Image proof (PNG, JPG, GIF or WEBP)", evidence_2="More proof (optional)", evidence_3="More proof (optional)"
+    )
     @require_permission("kick")
     async def kick(
         self,
         interaction: discord.Interaction,
         user: discord.Member,
         reason: app_commands.Range[str, 1, 512] = DEFAULT_REASON,
+        evidence: Optional[discord.Attachment] = None,
+        evidence_2: Optional[discord.Attachment] = None,
+        evidence_3: Optional[discord.Attachment] = None,
     ) -> None:
         guild = interaction.guild
         assert guild is not None
         moderator, target = await prepare_target(interaction, user, action="kick", bot_perms=("kick_members",))
         assert isinstance(target, discord.Member)
+
+        pending = await self.bot.evidence.collect([evidence, evidence_2, evidence_3])
 
         async with self.bot.guard.acquire(guild.id, target.id):
             dm_message = await notify_target(target, embeds.dm_embed(guild, "kick", reason))
@@ -51,7 +59,8 @@ class KickCog(commands.Cog):
                 )
             )
         await finish_action(
-            self.bot, interaction, case, target=target, moderator=moderator, dm_sent=dm_message is not None
+            self.bot, interaction, case, target=target, moderator=moderator, dm_sent=dm_message is not None,
+            evidence=pending,
         )
 
 

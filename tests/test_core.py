@@ -29,9 +29,9 @@ from utils.duration import format_duration, is_permanent, parse_duration  # noqa
 
 def make_settings(tmp: Path, **overrides) -> Settings:
     base = dict(
-        token="x", client_id=1, dev_guild_id=None, owner_id=999, log_channel_id=None,
+        token="x", client_id=1, dev_guild_ids=frozenset(), owner_id=999, log_channel_id=None,
         database_path=tmp / "t.db", timezone=ZoneInfo("UTC"), log_level="INFO", sync_commands=False,
-        guild_owner_bypass=True,
+        guild_owner_bypass=True, public_replies=True, evidence_dir=tmp / 'evidence',
         tier_roles={
             "head_admin": frozenset({10}), "administrator": frozenset({20}),
             "moderator": frozenset({30}), "trial_moderator": frozenset({40}),
@@ -208,6 +208,66 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
             await pm.has_permission(owner, "nonsense")
 
 
+class EvidenceAndSettingsTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self.tmp.name) / "t.db")
+        await self.db.connect()
+
+    async def asyncTearDown(self):
+        await self.db.close()
+        self.tmp.cleanup()
+
+    async def test_evidence_roundtrip_and_delete(self):
+        from core.evidence import EvidenceService, PendingEvidence, to_files
+        svc = EvidenceService(self.db, Path(self.tmp.name) / "evidence")
+        items = [PendingEvidence("evidence-1.png", "image/png", b"abc"), PendingEvidence("evidence-2.jpg", "image/jpeg", b"defg")]
+        await svc.save(1, 7, items)
+        loaded = await svc.load(1, 7)
+        self.assertEqual([(e.filename, e.data) for e in loaded], [("evidence-1.png", b"abc"), ("evidence-2.jpg", b"defg")])
+        self.assertEqual(len(to_files(loaded)), 2)
+        await svc.delete_for_case(1, 7)
+        self.assertEqual(await svc.load(1, 7), [])
+        self.assertEqual(list((Path(self.tmp.name) / "evidence" / "1").glob("*")), [])
+
+    async def test_evidence_rejects_non_images(self):
+        from core.evidence import EvidenceService
+        bad = SimpleNamespace(content_type="application/pdf", size=10)
+        with self.assertRaises(ModerationError):
+            await EvidenceService.collect([bad])
+        big = SimpleNamespace(content_type="image/png", size=9 * 1024 * 1024)
+        with self.assertRaises(ModerationError):
+            await EvidenceService.collect([big])
+
+    async def test_guild_settings(self):
+        self.assertIsNone(await self.db.get_setting(1, "log.messages"))
+        await self.db.set_setting(1, "log.messages", 55)
+        self.assertEqual(await self.db.get_setting(1, "log.messages"), 55)
+        await self.db.set_setting(1, "log.messages", None)
+        self.assertIsNone(await self.db.get_setting(1, "log.messages"))
+        # survives a fresh connection (cache is not the source of truth)
+        await self.db.set_setting(2, "log.members", 9)
+        await self.db.close()
+        db2 = Database(Path(self.tmp.name) / "t.db"); await db2.connect()
+        self.assertEqual(await db2.get_setting(2, "log.members"), 9)
+        await db2.close()
+        self.db = Database(Path(self.tmp.name) / "t.db"); await self.db.connect()
+
+    def test_embeds_with_avatars_and_evidence(self):
+        from core.cases import Case
+        from utils import embeds
+        user = SimpleNamespace(id=42, name="akash", display_name="Akash", display_avatar=SimpleNamespace(url="https://cdn/x.png"))
+        mod = SimpleNamespace(id=7, name="riya", display_name="Riya", display_avatar=SimpleNamespace(url="https://cdn/y.png"))
+        case = Case(1, 3, 42, 7, "warn", "spam", int(time.time()), None, True, {})
+        e = embeds.case_embed(case, target=user, moderator=mod, evidence_url="attachment://evidence-1.png", evidence_count=2)
+        self.assertEqual(e.thumbnail.url, "https://cdn/x.png")
+        self.assertEqual(e.author.name, "Riya")
+        self.assertEqual(e.image.url, "attachment://evidence-1.png")
+        r = embeds.action_result_embed(case, target=user, moderator=mod, dm_sent=True, logged=True)
+        self.assertIn("Case #3", r.title)
+        self.assertTrue(any(f.name == "Member" for f in r.fields))
+
+
 class CogLoadingTests(unittest.IsolatedAsyncioTestCase):
     async def test_all_extensions_load_and_register_commands(self):
         from bot import EXTENSIONS, ModBot
@@ -219,7 +279,7 @@ class CogLoadingTests(unittest.IsolatedAsyncioTestCase):
             names = {c.qualified_name for c in bot.tree.walk_commands()}
             expected = {"ban", "kick", "unban", "mute", "unmute", "softban", "purge", "slowmode", "warn",
                         "warnings", "modlogs", "case", "config logchannel", "config grant", "config revoke",
-                        "config permissions", "config view"}
+                        "config permissions", "config view", "logs messages", "logs members", "logs status"}
             self.assertEqual(expected - names, set())
             # every command must be guild-only and guarded by a permission check
             for cmd in bot.tree.walk_commands():

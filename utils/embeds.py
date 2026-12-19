@@ -84,6 +84,21 @@ def user_line(user_id: int, name: str | None = None) -> str:
     return f"<@{user_id}> (`{user_id}`)"
 
 
+def avatar_of(user: object | None) -> str | None:
+    """Avatar URL of a User/Member (None for unknown users)."""
+    avatar = getattr(user, "display_avatar", None)
+    return avatar.url if avatar is not None else None
+
+
+def set_actor(embed: discord.Embed, user: object | None, fallback: str | None = None) -> None:
+    """Show who performed an action (name + profile picture) at the top of an embed."""
+    if user is not None:
+        name = getattr(user, "display_name", None) or getattr(user, "name", None) or str(getattr(user, "id", ""))
+        embed.set_author(name=name, icon_url=avatar_of(user))
+    elif fallback:
+        embed.set_author(name=fallback)
+
+
 def mention(user_id: int) -> str:
     return f"<@{user_id}>"
 
@@ -113,8 +128,19 @@ def info_embed(description: str | None = None, *, title: str | None = None) -> d
     return discord.Embed(title=title, description=description, color=COLORS["info"])
 
 
-def event_embed(title: str, *, color: int, description: str | None = None, fields: Iterable[Field] = ()) -> discord.Embed:
+def event_embed(
+    title: str,
+    *,
+    color: int,
+    description: str | None = None,
+    fields: Iterable[Field] = (),
+    actor: object | None = None,
+    thumbnail: str | None = None,
+) -> discord.Embed:
     embed = discord.Embed(title=title, description=description, color=color, timestamp=datetime.now(timezone.utc))
+    set_actor(embed, actor)
+    if thumbnail:
+        embed.set_thumbnail(url=thumbnail)
     for name, value, inline in fields:
         embed.add_field(name=name, value=truncate(value, 1024) or "—", inline=inline)
     return embed
@@ -166,9 +192,11 @@ def _top_row(case: "Case", moderator: bool = True) -> list[Field]:
 def case_embed(
     case: "Case",
     *,
-    target_name: str | None = None,
-    moderator_name: str | None = None,
+    target: object | None = None,
+    moderator: object | None = None,
     include_status: bool = True,
+    evidence_url: str | None = None,
+    evidence_count: int = 0,
 ) -> discord.Embed:
     """Used for the log channel and the case detail view."""
     embed = discord.Embed(
@@ -176,6 +204,9 @@ def case_embed(
         color=COLORS.get(case.action, COLORS["info"]),
         timestamp=_dt(case.created_at),
     )
+    set_actor(embed, moderator)
+    if target is not None:
+        embed.set_thumbnail(url=avatar_of(target))
     details = detail_fields(case)
     top = _top_row(case) + [f for f in details if f[0] == "Duration"]
     rest = [f for f in details if f[0] != "Duration"]
@@ -184,9 +215,13 @@ def case_embed(
     embed.add_field(name="Reason", value=truncate(case.reason, 1024), inline=False)
     for name, value, inline in rest:
         embed.add_field(name=name, value=truncate(value, 1024), inline=inline)
+    if evidence_count:
+        embed.add_field(name="Evidence", value=f"{evidence_count} image{'s' if evidence_count != 1 else ''} attached", inline=True)
     if include_status and case.action in {"warn", "mute", "ban"}:
         words = {"warn": ("Active", "Revoked"), "mute": ("Active", "Ended"), "ban": ("Active", "Lifted")}[case.action]
         embed.add_field(name="Status", value=words[0] if case.active else words[1], inline=True)
+    if evidence_url:
+        embed.set_image(url=evidence_url)
     embed.set_footer(text=f"Member ID {case.target_id}" if case.target_id is not None else f"Moderator ID {case.moderator_id}")
     return embed
 
@@ -194,26 +229,36 @@ def case_embed(
 def action_result_embed(
     case: "Case",
     *,
-    target_label: str | None,
+    target: object | None,
+    moderator: object | None,
     dm_sent: bool | None,
     logged: bool,
     extra_fields: Iterable[Field] = (),
+    evidence_url: str | None = None,
+    evidence_count: int = 0,
 ) -> discord.Embed:
-    """Private confirmation shown to the moderator."""
+    """Confirmation shown in the channel where the command was used."""
     embed = discord.Embed(
         title=f"{RESULT_TITLES.get(case.action, label_action(case.action))} · Case #{case.case_id}",
         color=COLORS["success"],
     )
+    set_actor(embed, moderator)
+    if target is not None:
+        embed.set_thumbnail(url=avatar_of(target))
     details = detail_fields(case)
     top: list[Field] = []
-    if target_label:
-        top.append(("Member", target_label, True))
+    if target is not None:
+        top.append(("Member", mention(target.id), True))  # type: ignore[attr-defined]
     top += [f for f in details if f[0] == "Duration"]
     for name, value, inline in top:
         embed.add_field(name=name, value=value, inline=inline)
     embed.add_field(name="Reason", value=truncate(case.reason, 1024), inline=False)
     for name, value, inline in [f for f in details if f[0] != "Duration"] + list(extra_fields):
         embed.add_field(name=name, value=truncate(value, 1024), inline=inline)
+    if evidence_count:
+        embed.add_field(name="Evidence", value=f"{evidence_count} image{'s' if evidence_count != 1 else ''} attached", inline=True)
+    if evidence_url:
+        embed.set_image(url=evidence_url)
 
     notes: list[str] = []
     if dm_sent is True:
@@ -257,6 +302,7 @@ def dm_embed(
         color=COLORS.get(action, COLORS["info"]),
         timestamp=datetime.now(timezone.utc),
     )
+    embed.set_author(name=guild.name, icon_url=guild.icon.url if guild.icon else None)
     if action == "mute":
         if permanent or expires_at is None:
             embed.add_field(name="Duration", value="Until a moderator removes it", inline=True)

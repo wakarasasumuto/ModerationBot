@@ -33,6 +33,7 @@ PERMISSION_KEYS: tuple[str, ...] = (
     "modlogs",
     "warnings.remove",  # remove a single warning
     "warnings.clear",  # clear all warnings of a user
+    "warnings.edit",  # edit the reason of a warning
     "modlogs.edit",  # edit a case reason / revoke / restore a warning
     "modlogs.delete",  # permanently delete a case
     "config",  # /config ... (log channel, role grants)
@@ -63,11 +64,11 @@ TIER_PERMISSIONS: dict[str, frozenset[str]] = {
         {
             "ban", "unban", "kick", "softban", "mute", "unmute", "purge", "slowmode",
             "warn", "warnings", "modlogs",
-            "warnings.remove", "warnings.clear", "modlogs.edit",
+            "warnings.remove", "warnings.clear", "warnings.edit", "modlogs.edit",
         }
     ),
     "moderator": frozenset(
-        {"kick", "mute", "unmute", "purge", "slowmode", "warn", "warnings", "modlogs", "warnings.remove"}
+        {"kick", "mute", "unmute", "purge", "slowmode", "warn", "warnings", "modlogs", "warnings.remove", "warnings.edit"}
     ),
     "trial_moderator": frozenset({"warn", "warnings", "modlogs", "purge"}),
 }
@@ -93,6 +94,8 @@ class Settings:
     log_level: str
     sync_commands: bool
     guild_owner_bypass: bool
+    public_replies: bool
+    evidence_dir: Path
     tier_roles: dict[str, frozenset[int]]
 
 
@@ -115,7 +118,7 @@ def _get_id_list(name: str) -> frozenset[int]:
         if not part:
             continue
         if not part.isdigit():
-            raise ConfigError(f"{name} must be a comma-separated list of role IDs, got {part!r}.")
+            raise ConfigError(f"{name} must be a comma-separated list of numeric IDs, got {part!r}.")
         ids.add(int(part))
     return frozenset(ids)
 
@@ -153,5 +156,7 @@ def load_settings() -> Settings:
         log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO",
         sync_commands=_get_bool("SYNC_COMMANDS", True),
         guild_owner_bypass=_get_bool("GUILD_OWNER_BYPASS", True),
+        public_replies=_get_bool("PUBLIC_REPLIES", True),
+        evidence_dir=db_path.parent / "evidence",
         tier_roles={tier: _get_id_list(env) for tier, env in TIER_ROLE_ENV.items()},
     )
