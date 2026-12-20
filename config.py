@@ -119,6 +119,7 @@ class Settings:
     public_replies: bool
     evidence_dir: Path
     tier_roles: dict[str, frozenset[int]]
+    developer_ids: frozenset[int] = frozenset()
 
 
 def _get_int(name: str, *, required: bool = False) -> int | None:
@@ -172,6 +173,7 @@ def load_settings() -> Settings:
         client_id=_get_int("CLIENT_ID", required=True) or 0,
         dev_guild_ids=_get_id_list("DEV_GUILD_ID"),
         owner_id=_get_int("OWNER_ID"),
+        developer_ids=_get_id_list("DEVELOPER_IDS"),
         log_channel_id=_get_int("LOG_CHANNEL_ID"),
         database_path=db_path,
         timezone=tz,
