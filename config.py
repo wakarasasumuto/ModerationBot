@@ -110,6 +110,7 @@ class Settings:
     client_id: int
     dev_guild_ids: frozenset[int]
     owner_id: int | None
+    developer_ids: frozenset[int]
     log_channel_id: int | None
     database_path: Path
     timezone: ZoneInfo
@@ -119,7 +120,6 @@ class Settings:
     public_replies: bool
     evidence_dir: Path
     tier_roles: dict[str, frozenset[int]]
-    developer_ids: frozenset[int] = frozenset()
 
 
 def _get_int(name: str, *, required: bool = False) -> int | None:
