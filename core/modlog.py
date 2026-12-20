@@ -74,6 +74,10 @@ class ModLogger:
             if not (perms.view_channel and perms.send_messages and perms.embed_links):
                 log.warning("Missing View/Send/Embed permissions in log channel for guild %s", guild.id)
                 return False
+            if files and not perms.attach_files:
+                log.warning("Missing Attach Files permission in a log channel of guild %s - sending without files", guild.id)
+                files = None
+                embed.remove_image()
             kwargs: dict = {"embed": embed, "allowed_mentions": discord.AllowedMentions.none()}
             if files:
                 kwargs["files"] = files

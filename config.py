@@ -36,6 +36,8 @@ PERMISSION_KEYS: tuple[str, ...] = (
     "warnings.edit",  # edit the reason of a warning
     "modlogs.edit",  # edit a case reason / revoke / restore a warning
     "modlogs.delete",  # permanently delete a case
+    "ticket",  # /ticket list | stats | forceclose, and handling any ticket
+    "ticket.config",  # /ticket panel | log | support | report | partner | category
     "appeals",  # deny appeals / accept mute appeals (accepting a ban appeal also needs "unban")
     "config",  # /config ... (log channel, role grants) and /channel ...
 )
@@ -65,17 +67,21 @@ TIER_PERMISSIONS: dict[str, frozenset[str]] = {
         {
             "ban", "unban", "kick", "softban", "mute", "unmute", "purge", "slowmode",
             "warn", "warnings", "modlogs",
-            "warnings.remove", "warnings.clear", "warnings.edit", "modlogs.edit", "appeals",
+            "warnings.remove", "warnings.clear", "warnings.edit", "modlogs.edit", "appeals", "ticket",
         }
     ),
     "moderator": frozenset(
-        {"kick", "mute", "unmute", "purge", "slowmode", "warn", "warnings", "modlogs", "warnings.remove", "warnings.edit", "appeals"}
+        {"kick", "mute", "unmute", "purge", "slowmode", "warn", "warnings", "modlogs", "warnings.remove", "warnings.edit", "appeals", "ticket"}
     ),
     "trial_moderator": frozenset({"warn", "warnings", "modlogs", "purge"}),
 }
 
 # After a denied appeal the member must wait this long before appealing again.
 APPEAL_COOLDOWN_SECONDS = 14 * 24 * 60 * 60
+
+# Tickets
+TICKET_MAX_OPEN = 3  # open tickets one member may have at the same time
+TICKET_CLOSE_DELAY_SECONDS = 5  # pause between "closing" and deleting the channel
 
 # Discord hard limits
 MAX_TIMEOUT_SECONDS = 28 * 24 * 60 * 60

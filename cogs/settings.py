@@ -144,6 +144,8 @@ class ConfigCog(commands.GroupCog, name="config", description="Configure the mod
         )
         appeals_id = await self.bot.db.get_setting(guild.id, APPEAL_CHANNEL_KEY)
         embed.add_field(name="Appeals channel", value=f"<#{appeals_id}>" if appeals_id else "Not configured", inline=False)
+        ticket_log = await self.bot.db.get_setting(guild.id, "ticket.log")
+        embed.add_field(name="Ticket log", value=f"<#{ticket_log}>" if ticket_log else "Not configured", inline=False)
         embed.add_field(name="Bot owner", value=f"<@{s.owner_id}>" if s.owner_id else "Not set", inline=True)
         embed.add_field(name="Server owner bypass", value="On" if s.guild_owner_bypass else "Off", inline=True)
         for tier in TIER_ORDER:

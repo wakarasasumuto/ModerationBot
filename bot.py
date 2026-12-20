@@ -22,6 +22,7 @@ from core.evidence import EvidenceService
 from core.modlog import ModLogger
 from core.permissions import PermissionManager
 from core.scheduler import MuteScheduler
+from core.tickets import TicketService
 from database.manager import Database
 from utils import embeds
 from utils.responses import respond, respond_error
@@ -46,6 +47,7 @@ EXTENSIONS: tuple[str, ...] = (
     "cogs.eventlogs",
     "cogs.appeals",
     "cogs.channels",
+    "cogs.tickets",
     # Future: "automod.<module>" extensions plug in here - see README "Extending".
 )
 
@@ -147,6 +149,7 @@ class ModBot(commands.Bot):
         self.db = Database(settings.database_path)
         self.cases = CaseService(self.db)
         self.appeals = AppealService(self.db)
+        self.tickets = TicketService(self.db)
         self.evidence = EvidenceService(self.db, settings.evidence_dir)
         self.permissions = PermissionManager(self.db, settings)
         self.modlog = ModLogger(self)
