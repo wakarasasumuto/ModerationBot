@@ -26,11 +26,23 @@ Notes: `core/modlog.py` is named so to avoid clashing with Python's `logging`. W
 
 Keys: `ban unban kick softban mute unmute purge slowmode warn warnings modlogs warnings.remove warnings.clear warnings.edit modlogs.edit modlogs.delete appeals ticket ticket.config config`.
 
-1. Put role IDs in `.env` (`ROLE_HEAD_ADMIN`, `ROLE_ADMINISTRATOR`, `ROLE_MODERATOR`, `ROLE_TRIAL_MODERATOR`, comma-separated).
+1. Put role IDs in `.env` (`ROLE_HEAD_ADMIN`, `ROLE_ADMINISTRATOR`, `ROLE_SENIOR_MODERATOR`, `ROLE_MODERATOR`, `ROLE_TRIAL_MODERATOR`, comma-separated).
 2. Change what a tier may do in `TIER_PERMISSIONS` in `config.py`.
 3. Runtime extras: `/config grant permission role`, `/config revoke`, `/config permissions`.
 
 `OWNER_ID` (and the server owner, unless `GUILD_OWNER_BYPASS=false`) bypass checks. Discord's Administrator permission grants nothing. Hierarchy: nobody can act on themselves, the bot, the server owner, or members whose top role is ≥ theirs (owner exempt); the bot's own top role must be above the target. Only the owner can grant `config`.
+
+Default tiers (highest first; each tier can do everything the ones below it can):
+
+| Tier | Adds |
+|---|---|
+| Head Administrator | everything, incl. `/config`, `modlogs.delete`, ticket setup |
+| Administrator | `ban`, `unban` |
+| Senior Moderator | `softban`, clear all warnings, edit case reasons |
+| Moderator | `kick`, `mute`/`unmute`, `purge`, `slowmode`, remove/edit warnings, appeals, `/ticket` staff commands |
+| Trial Moderator | `warn`, `/warnings`, `/modlogs`, `purge` |
+
+`/staff` posts the staff line-up (members grouped by their highest tier) for everyone to see; it has a 30-second cooldown per member.
 
 ## Setup
 
@@ -82,6 +94,8 @@ Automated offline tests: `python -m unittest discover -s tests -v`
 - [ ] Stop and restart the bot: all cases/warnings/config still there
 
 ## Deployment
+
+**Commands showing twice?** Discord keeps one list of commands per server and one global list. With `DEV_GUILD_ID` set the bot uses the per-server list and removes any leftover global commands on start-up; with it empty it uses the global list. Set the *same* `DEV_GUILD_ID` on your host (Railway: Variables) as in your local `.env`, redeploy once, then restart Discord (Ctrl+R).
 
 Linux systemd example (`/etc/systemd/system/modbot.service`):
 ```

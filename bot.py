@@ -30,7 +30,7 @@ from utils.responses import respond, respond_error
 log = logging.getLogger("modbot")
 
 # Commands whose confirmation is posted publicly in the channel (everything else is private).
-PUBLIC_COMMANDS = frozenset({"ban", "unban", "kick", "softban", "mute", "unmute", "warn", "purge", "slowmode"})
+PUBLIC_COMMANDS = frozenset({"ban", "unban", "kick", "softban", "mute", "unmute", "warn", "purge", "slowmode", "staff"})
 MESSAGE_CACHE_SIZE = 10_000  # needed to show the old text of edited / deleted messages
 
 EXTENSIONS: tuple[str, ...] = (
@@ -48,6 +48,7 @@ EXTENSIONS: tuple[str, ...] = (
     "cogs.appeals",
     "cogs.channels",
     "cogs.tickets",
+    "cogs.staff",
     # Future: "automod.<module>" extensions plug in here - see README "Extending".
 )
 
@@ -100,6 +101,8 @@ class ModTree(app_commands.CommandTree):
             message = "Moderation commands only work inside a server."
         elif isinstance(error, app_commands.CommandNotFound):
             message = "That command is no longer available."
+        elif isinstance(error, app_commands.CommandOnCooldown):
+            message = f"Please wait {int(error.retry_after) + 1} seconds before using `/{command}` again."
         elif isinstance(error, app_commands.CheckFailure):
             message = "You can't use this command."
         elif isinstance(error, app_commands.TransformerError):
@@ -184,6 +187,14 @@ class ModBot(commands.Bot):
                     log.error("Can't sync to guild %s - the bot isn't in that server (or was invited without the applications.commands scope).", guild_id)
                 except discord.HTTPException:
                     log.exception("Command sync failed for guild %s", guild_id)
+            # Commands registered globally earlier (e.g. by running once without DEV_GUILD_ID) would show up
+            # next to the per-server ones. Remove them so every command appears only once.
+            try:
+                self.tree.clear_commands(guild=None)
+                await self.tree.sync()
+                log.info("Removed leftover global commands (the per-server ones stay)")
+            except discord.HTTPException:
+                log.warning("Could not remove leftover global commands", exc_info=True)
         else:
             try:
                 synced = await self.tree.sync()

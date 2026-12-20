@@ -33,7 +33,7 @@ def make_settings(tmp: Path, **overrides) -> Settings:
         database_path=tmp / "t.db", timezone=ZoneInfo("UTC"), log_level="INFO", sync_commands=False,
         guild_owner_bypass=True, public_replies=True, evidence_dir=tmp / 'evidence',
         tier_roles={
-            "head_admin": frozenset({10}), "administrator": frozenset({20}),
+            "head_admin": frozenset({10}), "administrator": frozenset({20}), "senior_moderator": frozenset({25}),
             "moderator": frozenset({30}), "trial_moderator": frozenset({40}),
         },
     )
@@ -291,7 +291,7 @@ class CogLoadingTests(unittest.IsolatedAsyncioTestCase):
                         "warnings", "modlogs", "case", "config logchannel", "config grant", "config revoke",
                         "config permissions", "config view", "logs messages", "logs members", "logs status",
                         "channel appeals", "ticket panel", "ticket list", "ticket stats", "ticket forceclose",
-                        "ticket log", "ticket category", "ticket support", "ticket report", "ticket partner"}
+                        "ticket log", "ticket category", "ticket support", "ticket report", "ticket partner", "staff"}
             self.assertEqual(expected - names, set())
             # every command must be guild-only and guarded by a permission check
             for cmd in bot.tree.walk_commands():
@@ -859,6 +859,90 @@ class TicketTests(unittest.IsolatedAsyncioTestCase):
         t = await self._new()  # never got a channel
         await close_ticket(self.bot, guild, t, Member(9), None, delay=0)
         self.assertEqual((await self.tickets.get(t.id)).status, "closed")
+
+
+class TierAndStaffTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self.tmp.name) / "t.db")
+        await self.db.connect()
+        self.pm = PermissionManager(self.db, make_settings(Path(self.tmp.name)))
+
+    async def asyncTearDown(self):
+        await self.db.close()
+        self.tmp.cleanup()
+
+    def _member(self, uid, role):
+        class M(discord.Member):  # type: ignore[misc]
+            id = property(lambda s: uid)
+            roles = property(lambda s: [SimpleNamespace(id=role)])
+            guild = property(lambda s: SimpleNamespace(id=1, owner_id=5))
+            def __init__(s): pass
+        return M()
+
+    async def test_five_tiers_are_ordered_and_divided(self):
+        from config import TIER_ORDER, TIER_PERMISSIONS
+        self.assertEqual(TIER_ORDER, ("head_admin", "administrator", "senior_moderator", "moderator", "trial_moderator"))
+        perms = TIER_PERMISSIONS
+        # every tier is a strict subset of the one above it (except where noted)
+        self.assertTrue(perms["trial_moderator"] < perms["moderator"] < perms["senior_moderator"] < perms["administrator"] < perms["head_admin"])
+        senior_extra = perms["senior_moderator"] - perms["moderator"]
+        self.assertEqual(senior_extra, {"softban", "warnings.clear", "modlogs.edit"})
+        for admin_only in ("ban", "unban"):
+            self.assertNotIn(admin_only, perms["senior_moderator"])
+            self.assertIn(admin_only, perms["administrator"])
+        self.assertNotIn("config", perms["administrator"])
+
+    async def test_senior_moderator_resolution(self):
+        admin, senior, mod, trial = (self._member(i, r) for i, r in ((21, 20), (26, 25), (31, 30), (41, 40)))
+        for key, who, expected in (
+            ("softban", senior, True), ("softban", mod, False), ("softban", admin, True),
+            ("warnings.clear", senior, True), ("warnings.clear", mod, False),
+            ("modlogs.edit", senior, True), ("modlogs.edit", mod, False),
+            ("kick", senior, True), ("mute", senior, True), ("appeals", senior, True), ("ticket", senior, True),
+            ("ban", senior, False), ("unban", senior, False), ("ban", admin, True),
+            ("modlogs.delete", senior, False), ("config", senior, False),
+            ("warn", trial, True), ("kick", trial, False),
+        ):
+            self.assertEqual(await self.pm.has_permission(who, key), expected, (key, expected))
+
+    def test_staff_lineup_lists_each_member_once_under_the_highest_tier(self):
+        from cogs.staff import build_lineup, staff_embed
+        from config import TIER_LABELS
+
+        def m(uid, name, roles, bot=False):
+            return SimpleNamespace(id=uid, display_name=name, mention=f"<@{uid}>", bot=bot, roles=[SimpleNamespace(id=r) for r in roles])
+        roles = {"head_admin": frozenset({10}), "administrator": frozenset({20}), "senior_moderator": frozenset({25}),
+                 "moderator": frozenset({30}), "trial_moderator": frozenset()}
+        members = [m(1, "Zed", [30]), m(2, "amy", [30, 25]), m(3, "Boss", [10, 20, 30]), m(4, "Bot", [10], bot=True),
+                   m(5, "Sen", [25]), m(6, "nobody", [99])]
+        lineup = build_lineup(members, roles)
+        self.assertEqual([x.id for x in lineup["head_admin"]], [3])
+        self.assertEqual(lineup["administrator"], [])
+        self.assertEqual([x.id for x in lineup["senior_moderator"]], [2, 5])  # sorted by name, amy has two roles
+        self.assertEqual([x.id for x in lineup["moderator"]], [1])
+        guild = SimpleNamespace(name="Sample", icon=None)
+        embed = staff_embed(guild, lineup, roles)
+        self.assertEqual([f.name for f in embed.fields], [f"{TIER_LABELS['head_admin']} · 1", f"{TIER_LABELS['administrator']} · 0",
+                         f"{TIER_LABELS['senior_moderator']} · 2", f"{TIER_LABELS['moderator']} · 1", f"{TIER_LABELS['trial_moderator']} · 0"])
+        self.assertEqual(embed.fields[0].value, "<@3>")
+        self.assertEqual(embed.fields[1].value, "*Nobody yet*")
+        self.assertEqual(embed.fields[2].value, "<@2>\n<@5>")
+        self.assertEqual(embed.fields[4].value, "*No role configured*")
+        self.assertEqual(embed.footer.text, "4 staff members")
+
+    def test_staff_embed_handles_very_large_teams(self):
+        from cogs.staff import MAX_FIELDS_PER_TIER, build_lineup, staff_embed
+        roles = {"head_admin": frozenset(), "administrator": frozenset(), "senior_moderator": frozenset(), "moderator": frozenset({30}), "trial_moderator": frozenset()}
+        members = [SimpleNamespace(id=10**17 + i, display_name=f"m{i:04d}", mention=f"<@{10**17 + i}>", bot=False, roles=[SimpleNamespace(id=30)]) for i in range(300)]
+        embed = staff_embed(SimpleNamespace(name="S", icon=None), build_lineup(members, roles), roles)
+        self.assertLessEqual(len(embed), 6000)
+        for f in embed.fields:
+            self.assertLessEqual(len(f.value), 1024)
+        self.assertLessEqual(len(embed.fields), 5 + MAX_FIELDS_PER_TIER + 1)
+        note = next(f for f in embed.fields if f.value.startswith("*…and "))
+        shown = sum(len(f.value.split("\n")) for f in embed.fields if f.value.startswith("<@"))
+        self.assertEqual(int(note.value.split()[1]), 300 - shown)
 
 
 if __name__ == "__main__":
