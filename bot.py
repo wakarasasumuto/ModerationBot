@@ -176,31 +176,43 @@ class ModBot(commands.Bot):
             await self._sync_commands()
 
     async def _sync_commands(self) -> None:
-        if self.settings.dev_guild_ids:
-            for guild_id in self.settings.dev_guild_ids:
+        guild_ids = self.settings.dev_guild_ids
+
+        if not guild_ids:
+            log.error(
+                "No server IDs are configured. "
+                "Skipping guild command registration; global commands will be cleared."
+            )
+        else:
+            for guild_id in guild_ids:
                 guild = discord.Object(id=guild_id)
+
                 try:
+                    # Copy loaded commands into this server and sync them there.
                     self.tree.copy_global_to(guild=guild)
                     synced = await self.tree.sync(guild=guild)
-                    log.info("Synced %d commands to guild %s", len(synced), guild_id)
+                    log.info(
+                        "Synced %d server-only commands to guild %s",
+                        len(synced),
+                        guild_id,
+                    )
                 except discord.Forbidden:
-                    log.error("Can't sync to guild %s - the bot isn't in that server (or was invited without the applications.commands scope).", guild_id)
+                    log.error(
+                        "Cannot sync commands to guild %s. "
+                        "Check the bot's server access and applications.commands scope.",
+                        guild_id,
+                    )
                 except discord.HTTPException:
-                    log.exception("Command sync failed for guild %s", guild_id)
-            # Commands registered globally earlier (e.g. by running once without DEV_GUILD_ID) would show up
-            # next to the per-server ones. Remove them so every command appears only once.
-            try:
-                self.tree.clear_commands(guild=None)
-                await self.tree.sync()
-                log.info("Removed leftover global commands (the per-server ones stay)")
-            except discord.HTTPException:
-                log.warning("Could not remove leftover global commands", exc_info=True)
-        else:
-            try:
-                synced = await self.tree.sync()
-                log.info("Synced %d global commands", len(synced))
-            except discord.HTTPException:
-                log.exception("Global command sync failed")
+                    log.exception("Command synchronization failed for guild %s", guild_id)
+
+        # Remove previously registered global commands without touching guild commands.
+        self.tree.clear_commands(guild=None)
+
+        try:
+            await self.tree.sync()
+            log.info("Successfully cleared all global application commands.")
+        except discord.HTTPException:
+            log.exception("Failed to clear global application commands.")
 
     async def on_ready(self) -> None:
         log.info("Logged in as %s (%s) in %d server(s)", self.user, self.user.id if self.user else "?", len(self.guilds))
