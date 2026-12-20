@@ -290,7 +290,8 @@ class CogLoadingTests(unittest.IsolatedAsyncioTestCase):
             expected = {"ban", "kick", "unban", "mute", "unmute", "softban", "purge", "slowmode", "warn",
                         "warnings", "modlogs", "case", "config logchannel", "config grant", "config revoke",
                         "config permissions", "config view", "logs messages", "logs members", "logs status",
-                        "channel appeals"}
+                        "channel appeals", "ticket panel", "ticket list", "ticket stats", "ticket forceclose",
+                        "ticket log", "ticket category", "ticket support", "ticket report", "ticket partner"}
             self.assertEqual(expected - names, set())
             # every command must be guild-only and guarded by a permission check
             for cmd in bot.tree.walk_commands():
@@ -604,6 +605,260 @@ class AppealDecisionFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.bot.appeals.get(a.id)).status, "pending")
         await execute_decision(self.bot, mod_interaction, self.guild, a.id, False, "")  # but may deny it
         self.assertEqual((await self.bot.appeals.get(a.id)).status, "denied")
+
+
+class TicketTests(unittest.IsolatedAsyncioTestCase):
+    """Ticket storage, buttons, opening and closing (Discord objects are faked)."""
+
+    async def asyncSetUp(self):
+        from unittest.mock import AsyncMock
+        from core.tickets import TicketService
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self.tmp.name) / "t.db")
+        await self.db.connect()
+        self.tickets = TicketService(self.db)
+        settings = make_settings(Path(self.tmp.name))
+        self.bot = SimpleNamespace(
+            db=self.db, tickets=self.tickets, permissions=PermissionManager(self.db, settings), settings=settings,
+            modlog=SimpleNamespace(send=AsyncMock(return_value=True)), get_user=lambda uid: self.users.get(uid),
+        )
+        self.users = {}
+
+    async def asyncTearDown(self):
+        await self.db.close()
+        self.tmp.cleanup()
+
+    async def _new(self, user=2, kind="support", **kw):
+        return await self.tickets.create(guild_id=1, user_id=user, type=kind, answers={"subject": "s", "details": "d"}, max_open=kw.get("max_open", 3))
+
+    # ── storage ──────────────────────────────────────────────────────
+    async def test_numbers_are_sequential_per_server_and_unique_under_concurrency(self):
+        made = await asyncio.gather(*[self._new(user=100 + i, max_open=1) for i in range(30)])
+        self.assertEqual(sorted(t.number for t in made), list(range(1, 31)))
+        other = await self.tickets.create(guild_id=2, user_id=2, type="report", answers={}, max_open=3)
+        self.assertEqual(other.number, 1)
+
+    async def test_open_ticket_limit(self):
+        for _ in range(3):
+            await self._new()
+        with self.assertRaises(ModerationError):
+            await self._new()
+        self.assertEqual(await self.tickets.open_count(1, 2), 3)
+        await self._new(user=3)  # other members are unaffected
+
+    async def test_limit_is_enforced_atomically(self):
+        results = await asyncio.gather(*[self._new(max_open=1) for _ in range(5)], return_exceptions=True)
+        self.assertEqual(sum(1 for r in results if not isinstance(r, Exception)), 1)
+
+    async def test_claim_and_close_work_only_once(self):
+        t = await self._new()
+        self.assertTrue(await self.tickets.claim(t.id, 9))
+        self.assertFalse(await self.tickets.claim(t.id, 8))
+        self.assertEqual((await self.tickets.get(t.id)).claimed_by, 9)
+        self.assertTrue(await self.tickets.close(t.id, 9, "done"))
+        self.assertFalse(await self.tickets.close(t.id, 9, "again"))
+        self.assertFalse(await self.tickets.claim(t.id, 7))  # closed tickets can't be claimed
+        got = await self.tickets.get(t.id)
+        self.assertEqual((got.status, got.closed_by, got.close_reason), ("closed", 9, "done"))
+        self.assertEqual(await self.tickets.open_count(1, 2), 0)  # frees a slot
+
+    async def test_lookup_list_discard_and_stats(self):
+        a = await self._new(); await self.tickets.attach_channel(a.id, 555)
+        b = await self._new(user=3, kind="report"); await self.tickets.attach_channel(b.id, 556)
+        self.assertEqual((await self.tickets.by_channel(555)).number, a.number)
+        self.assertEqual((await self.tickets.by_number(1, b.number)).type, "report")
+        self.assertIsNone(await self.tickets.by_number(2, 1))
+        await self.tickets.claim(a.id, 9); await self.tickets.close(a.id, 9, None)
+        self.assertEqual([t.number for t in await self.tickets.list(1, status="open")], [b.number])
+        self.assertEqual([t.number for t in await self.tickets.list(1, status="closed")], [a.number])
+        self.assertEqual(len(await self.tickets.list(1)), 2)
+        self.assertEqual([t.number for t in await self.tickets.list(1, user_id=3)], [b.number])
+        c = await self._new(user=4)
+        await self.tickets.discard(c.id)  # no channel yet -> removed
+        await self.tickets.discard(a.id)  # has a channel -> kept
+        self.assertIsNone(await self.tickets.get(c.id)); self.assertIsNotNone(await self.tickets.get(a.id))
+        stats = await self.tickets.stats(1)
+        self.assertEqual((stats["open"], stats["closed"], stats["week"]), (1, 1, 2))
+        self.assertEqual(stats["by_type"], {"support": 1, "report": 1})
+        self.assertEqual(stats["claimers"], [(9, 1)])
+        self.assertIsNotNone(stats["avg_seconds"])
+
+    async def test_answers_follow_the_form_order(self):
+        t = await self.tickets.create(guild_id=1, user_id=2, type="report", answers={"what": "w", "player": "p"}, max_open=3)
+        self.assertEqual([label for label, _ in t.answer_pairs()], ["Player name or ID", "What happened?"])
+        self.assertEqual(t.code, "#0001")
+
+    def test_form_labels_fit_discords_limits(self):
+        from core.tickets import TICKET_TYPES
+        for known in TICKET_TYPES.values():
+            self.assertLessEqual(len(f"{known.label} ticket"), 45)
+            self.assertLessEqual(len(known.questions), 5)
+            for q in known.questions:
+                self.assertLessEqual(len(q.label), 45, q.label)
+
+    # ── buttons ──────────────────────────────────────────────────────
+    def test_button_custom_ids_round_trip(self):
+        from core.ticket_ui import ClaimButton, CloseButton, OpenButton, panel_view, ticket_view
+        for item, groups in ((OpenButton("partner"), {"type": "partner"}), (ClaimButton(42), {"id": "42"}), (CloseButton(42), {"id": "42"})):
+            m = type(item).__discord_ui_compiled_template__.fullmatch(item.item.custom_id)
+            self.assertIsNotNone(m, item.item.custom_id)
+            for key, value in groups.items():
+                self.assertEqual(m[key], value)
+        self.assertEqual([b.item.label for b in panel_view().children], ["Support", "Report a player", "Partnership"])
+        view = ticket_view(7, claimed=True)
+        self.assertEqual([(b.item.label, b.item.disabled) for b in view.children], [("Claimed", True), ("Close", False)])
+        self.assertTrue(all(b.timeout is None for b in [view]) and view.timeout is None)
+
+    def test_embeds(self):
+        from core.tickets import Ticket
+        from utils import embeds
+        t = Ticket(1, 1, 42, 2, "support", 9, "open", None, int(time.time()), answers={"subject": "Hi", "details": "Help"})
+        e = embeds.ticket_embed(t, None)
+        self.assertEqual(e.title, "Support · Ticket #0042")
+        self.assertEqual([f.name for f in e.fields], ["Opened by", "Status", "Subject", "How can we help?"])
+        self.assertIn("Waiting", e.fields[1].value)
+        self.assertIn("Claimed by <@9>", embeds.ticket_embed(t, None, claimed_by=9).fields[1].value)
+        closed = embeds.ticket_closed_embed(t, None, closed_by=9, reason=None, messages=12)
+        self.assertIn("No reason given", [f.value for f in closed.fields])
+        panel = embeds.ticket_panel_embed("T", "D", list(__import__("core.tickets", fromlist=["x"]).TICKET_TYPES.values()))
+        self.assertEqual(len(panel.fields), 3)
+
+    # ── staff rules ──────────────────────────────────────────────────
+    async def test_is_staff(self):
+        from core.ticket_ui import is_staff
+        t = await self._new()
+
+        class M(discord.Member):  # type: ignore[misc]
+            def __init__(self, uid, roles): self._u, self._r = uid, roles
+            id = property(lambda s: s._u)
+            roles = property(lambda s: [SimpleNamespace(id=r) for r in s._r])
+            guild = property(lambda s: SimpleNamespace(id=1, owner_id=5))
+        self.assertTrue(await is_staff(self.bot, M(31, [30]), t))  # moderator tier has "ticket"
+        self.assertFalse(await is_staff(self.bot, M(41, [40]), t))  # trial moderator doesn't
+        self.assertFalse(await is_staff(self.bot, M(2, []), t))  # the owner of the ticket isn't staff
+        await self.db.set_setting(1, "ticket.support.role", 777)
+        self.assertTrue(await is_staff(self.bot, M(41, [777]), t))  # the type's own role is
+        self.assertFalse(await is_staff(self.bot, M(41, [777]), await self._new(kind="report")))  # ...but only for that type
+        self.assertTrue(await is_staff(self.bot, M(999, []), t))  # bot owner
+
+    # ── opening and closing with fake Discord objects ────────────────
+    def _fakes(self):
+        from unittest.mock import AsyncMock
+        test = self
+
+        class Msg:
+            def __init__(s): s.pinned = False; s.jump_url = "https://x"
+            async def pin(s): s.pinned = True
+
+        class Chan(discord.TextChannel):  # type: ignore[misc]
+            def __init__(s, cid, name="chan", messages=()):
+                s.id, s.name, s._messages, s.sent, s.deleted = cid, name, list(messages), [], False
+            async def send(s, **kw): s.sent.append(kw); return Msg()
+            async def delete(s, reason=None): s.deleted = True
+            async def history(s, limit=None, oldest_first=False):
+                for m in s._messages:
+                    yield m
+
+        class Member:
+            def __init__(s, uid): s.id = uid; s.mention = f"<@{uid}>"; s.name = f"user{uid}"; s.display_name = f"User{uid}"; s.display_avatar = SimpleNamespace(url="https://cdn/a.png")
+            def __str__(s): return s.name
+            def __hash__(s): return s.id
+            async def send(s, **kw): test.dms.append((s.id, kw)); return Msg()
+
+        class Role:
+            def __init__(s, rid): s.id = rid; s.mention = f"<@&{rid}>"
+            def __hash__(s): return s.id
+
+        class Me:
+            id = 99
+            def __init__(s): s.guild_permissions = discord.Permissions.all()
+            def __hash__(s): return 99
+
+        class Guild:
+            id, name, icon = 1, "Sample", None
+            def __init__(s):
+                s.default_role = Role(1); s.me = Me()
+                s.roles = {30: Role(30), 777: Role(777)}; s.created = []; s.chans = {}
+            def get_role(s, rid): return s.roles.get(rid)
+            def get_channel(s, cid): return s.chans.get(cid)
+            async def create_text_channel(s, **kw):
+                s.created.append(kw); ch = Chan(500 + len(s.created), kw["name"]); s.chans[ch.id] = ch; return ch
+        self.dms = []
+        return Guild(), Member, Chan
+
+    async def test_open_ticket_creates_a_private_channel(self):
+        from core.ticket_ui import open_ticket
+        guild, Member, _ = self._fakes()
+        await self.db.set_setting(1, "ticket.support.role", 777)
+        await self.db.set_setting(1, "ticket.log", 888)
+        member = Member(2)
+        channel = await open_ticket(self.bot, guild, member, "support", {"subject": "Hi", "details": "Help"})
+        kw = guild.created[0]
+        self.assertEqual(kw["name"], "support-0001")
+        ov = kw["overwrites"]
+        self.assertFalse(ov[guild.default_role].view_channel)  # hidden from everybody else
+        self.assertTrue(ov[member].view_channel and ov[member].send_messages)
+        self.assertTrue(ov[guild.roles[777]].view_channel)  # the type's staff role
+        self.assertTrue(ov[guild.roles[30]].view_channel)  # moderator tier holds the "ticket" permission
+        self.assertTrue(ov[guild.me].manage_channels)
+        t = await self.tickets.by_channel(channel.id)
+        self.assertEqual((t.number, t.status), (1, "open"))
+        first = channel.sent[0]
+        self.assertIn("<@&777>", first["content"]) and self.assertIn("<@2>", first["content"])
+        self.assertEqual(len(first["view"].children), 2)
+        self.bot.modlog.send.assert_awaited()  # ticket log entry
+        self.assertEqual(self.bot.modlog.send.await_args.kwargs["channel_id"], 888)
+        self.assertEqual(self.tickets.opening, set())
+
+    async def test_open_ticket_failure_leaves_nothing_behind(self):
+        from core.ticket_ui import open_ticket
+        guild, Member, _ = self._fakes()
+
+        async def boom(**kw): raise discord.HTTPException(SimpleNamespace(status=400, reason="x"), "category full")
+        guild.create_text_channel = boom
+        with self.assertRaises(ModerationError):
+            await open_ticket(self.bot, guild, Member(2), "support", {})
+        self.assertEqual(await self.tickets.open_count(1, 2), 0)
+        self.assertEqual(self.tickets.opening, set())
+        guild.me.guild_permissions = discord.Permissions(view_channel=True)
+        with self.assertRaises(ModerationError):  # missing bot permissions are explained
+            await open_ticket(self.bot, guild, Member(2), "support", {})
+
+    async def test_close_ticket_logs_transcript_dms_and_deletes_the_channel(self):
+        from core.ticket_ui import close_ticket
+        guild, Member, Chan = self._fakes()
+        opener, staff = Member(2), Member(9)
+        self.users[2] = opener
+        author = SimpleNamespace(id=2, __str__=lambda s: "user2")
+        msgs = [SimpleNamespace(created_at=discord.utils.utcnow(), author=opener, clean_content="my problem",
+                                system_content="", attachments=[SimpleNamespace(filename="a.png", url="https://cdn/a.png")], embeds=[])]
+        chan = Chan(500, "support-0001", msgs); guild.chans[500] = chan
+        await self.db.set_setting(1, "ticket.log", 888)
+        t = await self._new(); await self.tickets.attach_channel(t.id, 500); t.channel_id = 500
+        await close_ticket(self.bot, guild, t, staff, "solved", delay=0)
+        self.assertTrue(chan.deleted)
+        self.assertEqual((await self.tickets.get(t.id)).status, "closed")
+        call = self.bot.modlog.send.await_args
+        self.assertEqual(call.kwargs["channel_id"], 888)
+        file = call.args[2] if len(call.args) > 2 else call.kwargs["files"][0]
+        file = file[0] if isinstance(file, list) else file
+        text = file.fp.read().decode()
+        self.assertIn("my problem", text); self.assertIn("a.png", text); self.assertIn("Transcript of Support ticket #0001", text)
+        uid, dm = self.dms[0]
+        self.assertEqual(uid, 2); self.assertIn("file", dm); self.assertEqual(dm["embed"].author.name, "Sample")
+        with self.assertRaises(ModerationError):  # second close attempt
+            await close_ticket(self.bot, guild, t, staff, None, delay=0)
+
+    async def test_close_ticket_survives_a_missing_channel_and_closed_dms(self):
+        from core.ticket_ui import close_ticket
+        guild, Member, _ = self._fakes()
+        opener = Member(2); self.users[2] = opener
+
+        async def closed_dms(**kw): raise discord.Forbidden(SimpleNamespace(status=403, reason="x"), "closed")
+        opener.send = closed_dms
+        t = await self._new()  # never got a channel
+        await close_ticket(self.bot, guild, t, Member(9), None, delay=0)
+        self.assertEqual((await self.tickets.get(t.id)).status, "closed")
 
 
 if __name__ == "__main__":

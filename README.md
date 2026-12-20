@@ -20,11 +20,11 @@ Notes: `core/modlog.py` is named so to avoid clashing with Python's `logging`. W
 
 ## Database
 
-`cases` (case_id unique per guild, target_id NULL for purge/slowmode, expires_at, active, JSON metadata) · `case_counters` (never reuses IDs) · `active_mutes` (NULL expiry = permanent) · `command_permissions` (role grants) · `guild_config` (log channel) · `case_audit` (every edit/revoke/delete, survives deletion). Schema version lives in `PRAGMA user_version`; add changes as `database/migrations/002_*.sql`.
+`cases` (case_id unique per guild, target_id NULL for purge/slowmode, expires_at, active, JSON metadata) · `case_counters` (never reuses IDs) · `active_mutes` (NULL expiry = permanent) · `command_permissions` (role grants) · `guild_config` (log channel) · `case_audit` (every edit/revoke/delete, survives deletion) · `guild_settings` (channels / roles / categories) · `case_evidence` · `appeals` · `tickets` + `ticket_counters`. Schema version lives in `PRAGMA user_version`; add changes as `database/migrations/002_*.sql`.
 
 ## Permission system
 
-Keys: `ban unban kick softban mute unmute purge slowmode warn warnings modlogs warnings.remove warnings.clear warnings.edit modlogs.edit modlogs.delete appeals config`.
+Keys: `ban unban kick softban mute unmute purge slowmode warn warnings modlogs warnings.remove warnings.clear warnings.edit modlogs.edit modlogs.delete appeals ticket ticket.config config`.
 
 1. Put role IDs in `.env` (`ROLE_HEAD_ADMIN`, `ROLE_ADMINISTRATOR`, `ROLE_MODERATOR`, `ROLE_TRIAL_MODERATOR`, comma-separated).
 2. Change what a tier may do in `TIER_PERMISSIONS` in `config.py`.
@@ -36,8 +36,8 @@ Keys: `ban unban kick softban mute unmute purge slowmode warn warnings modlogs w
 
 1. https://discord.com/developers/applications → **New Application** → copy the **Application ID** (`CLIENT_ID`).
 2. **Bot** tab → **Reset Token** (`DISCORD_TOKEN`) → enable **Server Members Intent** and **Message Content Intent** (both required; the latter is used to show the text of edited / deleted messages in the message log).
-3. Invite URL (scopes `bot applications.commands`; permissions: View Channels, Send Messages, Embed Links, Read Message History, Manage Messages, Manage Channels, Manage Threads, Kick Members, Ban Members, Moderate Members):
-   `https://discord.com/oauth2/authorize?client_id=YOUR_CLIENT_ID&scope=bot+applications.commands&permissions=1391569497110`
+3. Invite URL (scopes `bot applications.commands`; permissions: View Channels, Send Messages, Embed Links, Read Message History, Manage Messages, Manage Channels, Manage Threads, Attach Files, Kick Members, Ban Members, Moderate Members):
+   `https://discord.com/oauth2/authorize?client_id=YOUR_CLIENT_ID&scope=bot+applications.commands&permissions=1391569529878`
 4. **Move the bot's role above every role it should moderate** (Server Settings → Roles).
 5. Install and configure:
    ```
@@ -73,6 +73,7 @@ Automated offline tests: `python -m unittest discover -s tests -v`
 - [ ] Bot role placed below target → clear hierarchy error + "failed" log entry
 - [ ] Remove the bot's Embed Links in the log channel → commands still work, reply warns that logging failed
 - [ ] DMs closed on target → action succeeds, reply says DM failed
+- [ ] Tickets: `/ticket log`, `/ticket support role:@Support`, `/ticket panel`; open one of each type with an alt account (private channel, form answers shown, staff role pinged); **Claim**, then **Close** -> transcript in the log + DM, channel deleted; a 4th open ticket is refused; `/ticket list`, `/ticket stats`, `/ticket forceclose` (inside a ticket and by number); delete a ticket channel by hand and check `/ticket list` no longer shows it
 - [ ] `/config grant` a role `warn`, test it; `/config revoke`
 - [ ] `/warn` with an image evidence: appears in the channel reply, the log channel and `/modlogs` (detail view)
 - [ ] `/warnings` -> open a warning -> **Edit reason** changes it and logs the edit
@@ -113,6 +114,19 @@ Back up `data/moderation.db` (SQLite WAL: use `sqlite3 data/moderation.db ".back
 5. After a **denied** appeal the member can't appeal again for 14 days (`APPEAL_COOLDOWN_SECONDS` in `config.py`). One pending appeal per member; accepted appeals have no cooldown.
 
 Permissions: answering needs `appeals` (administrators and moderators by default). Accepting a ban appeal additionally needs `unban`, accepting a mute appeal needs `unmute`, so by default moderators can answer mute appeals and administrators both. The buttons keep working after restarts. Members who were punished *before* appeals were switched on have no button in their old DMs; the button always refers to the member's *current* ban / mute.
+
+## Tickets
+
+Setup (each command needs `ticket.config`, by default Head Administrators):
+
+1. `/ticket log #ticket-log` - opened / claimed / closed events and the transcripts go here (optional but recommended).
+2. `/ticket support`, `/ticket report`, `/ticket partner` - give each type its **staff role** (pinged, can see the ticket) and, optionally, its **category**. Run one without options to see its current settings; `reset: True` clears them.
+3. `/ticket category` - default category for types that have none of their own.
+4. `/ticket panel #channel` - posts the message with the **Support**, **Report a player** and **Partnership** buttons (custom `title` / `description` optional).
+
+How it works: a button opens a short form (different questions per type); submitting creates a private channel such as `support-0042` that only the member, that type's staff role and anyone with the `ticket` permission can see. Inside it, **Claim** (staff) marks who is handling it and **Close** (staff or the ticket owner, with an optional reason) saves a text transcript to the ticket log, DMs it to the member and deletes the channel after a few seconds. A member can have 3 open tickets at once (`TICKET_MAX_OPEN` in `config.py`).
+
+Staff commands (`ticket` permission: administrators and moderators by default): `/ticket list [status] [user]`, `/ticket stats` (open / closed, last 7 days, average time to close, tickets per type, most active claimers) and `/ticket forceclose [reason] [number]` (inside a ticket, or by number). The buttons keep working after restarts. A ticket channel that is deleted by hand is closed automatically so it doesn't count against the member's limit. The bot needs **Manage Channels** and **Attach Files** (see the invite URL); it does not need Manage Roles.
 
 ## Event logs
 

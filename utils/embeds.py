@@ -16,6 +16,7 @@ from utils.duration import format_duration
 if TYPE_CHECKING:
     from core.appeals import Appeal
     from core.cases import Case
+    from core.tickets import Ticket, TicketType
 
 Field = tuple[str, str, bool]
 
@@ -30,6 +31,7 @@ COLORS: dict[str, int] = {
     "purge": 0x3498DB,
     "slowmode": 0x9B59B6,
     "config": 0x95A5A6,
+    "ticket": 0x5865F2,
     "success": 0x1D9E75,
     "error": 0xED4245,
     "info": 0x5865F2,
@@ -397,4 +399,56 @@ def appeal_result_dm(
     if not accepted and retry_at is not None:
         embed.add_field(name="Appeal again", value=f"{ts(retry_at, 'f')} ({ts(retry_at, 'R')})", inline=False)
     embed.set_footer(text=f"Appeal #{appeal.id}")
+    return embed
+
+
+# ── tickets ──────────────────────────────────────────────────────────
+def ticket_panel_embed(title: str, description: str, types: "list[TicketType]") -> discord.Embed:
+    """The message with the "open a ticket" buttons."""
+    embed = discord.Embed(title=title, description=description, color=COLORS["ticket"])
+    for t in types:
+        embed.add_field(name=t.label, value=t.blurb, inline=False)
+    return embed
+
+
+def ticket_embed(
+    ticket: "Ticket", opener: object | None, *, claimed_by: int | None = None
+) -> discord.Embed:
+    """First message inside a ticket channel (updated when the ticket is claimed)."""
+    embed = discord.Embed(
+        title=f"{ticket.label} · Ticket {ticket.code}",
+        color=COLORS["success"] if claimed_by else COLORS["ticket"],
+        timestamp=_dt(ticket.created_at),
+    )
+    set_actor(embed, opener, fallback=f"User {ticket.user_id}")
+    if opener is not None:
+        embed.set_thumbnail(url=avatar_of(opener))
+    embed.add_field(name="Opened by", value=mention(ticket.user_id), inline=True)
+    embed.add_field(name="Status", value=f"Claimed by {mention(claimed_by)}" if claimed_by else "Waiting for staff", inline=True)
+    for label, value in ticket.answer_pairs():
+        embed.add_field(name=label, value=truncate(value, 1024), inline=False)
+    embed.set_footer(text=f"User ID {ticket.user_id}")
+    return embed
+
+
+def ticket_closed_embed(
+    ticket: "Ticket", opener: object | None, *, closed_by: int, reason: str | None, messages: int | None = None
+) -> discord.Embed:
+    """Posted to the ticket log (with the transcript) and sent to the member by DM."""
+    embed = discord.Embed(
+        title=f"{ticket.label} · Ticket {ticket.code} closed",
+        color=COLORS["unmute"],
+        timestamp=datetime.now(timezone.utc),
+    )
+    set_actor(embed, opener, fallback=f"User {ticket.user_id}")
+    if opener is not None:
+        embed.set_thumbnail(url=avatar_of(opener))
+    embed.add_field(name="Opened by", value=mention(ticket.user_id), inline=True)
+    embed.add_field(name="Closed by", value=mention(closed_by), inline=True)
+    embed.add_field(name="Claimed by", value=mention(ticket.claimed_by) if ticket.claimed_by else "Nobody", inline=True)
+    embed.add_field(name="Opened", value=f"{ts(ticket.created_at, 'f')} ({ts(ticket.created_at, 'R')})", inline=True)
+    if messages is not None:
+        embed.add_field(name="Messages", value=str(messages), inline=True)
+    embed.add_field(name="Reason", value=truncate(reason, 1024) if reason else "No reason given", inline=False)
+    embed.set_footer(text=f"User ID {ticket.user_id}")
     return embed
