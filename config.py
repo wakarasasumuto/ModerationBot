@@ -43,11 +43,12 @@ PERMISSION_KEYS: tuple[str, ...] = (
 )
 
 # ── Staff tiers ──────────────────────────────────────────────────────
-TIER_ORDER: tuple[str, ...] = ("head_admin", "administrator", "moderator", "trial_moderator")
+TIER_ORDER: tuple[str, ...] = ("head_admin", "administrator", "senior_moderator", "moderator", "trial_moderator")
 
 TIER_LABELS: dict[str, str] = {
     "head_admin": "Head Administrator",
     "administrator": "Administrator",
+    "senior_moderator": "Senior Moderator",
     "moderator": "Moderator",
     "trial_moderator": "Trial Moderator",
 }
@@ -56,11 +57,23 @@ TIER_LABELS: dict[str, str] = {
 TIER_ROLE_ENV: dict[str, str] = {
     "head_admin": "ROLE_HEAD_ADMIN",
     "administrator": "ROLE_ADMINISTRATOR",
+    "senior_moderator": "ROLE_SENIOR_MODERATOR",
     "moderator": "ROLE_MODERATOR",
     "trial_moderator": "ROLE_TRIAL_MODERATOR",
 }
 
 # What each tier may do.  Edit freely - no command code needs to change.
+#
+#   Head Administrator  everything (including /config and the ticket setup)
+#   Administrator       all moderation incl. ban / unban, clearing warnings, editing cases
+#   Senior Moderator    everything a Moderator can do + softban, clear all warnings, edit case reasons
+#   Moderator           kick, mute, purge, slowmode, warnings, appeals (mute), tickets
+#   Trial Moderator     warn, view history, purge
+_MODERATOR = frozenset(
+    {"kick", "mute", "unmute", "purge", "slowmode", "warn", "warnings", "modlogs",
+     "warnings.remove", "warnings.edit", "appeals", "ticket"}
+)
+
 TIER_PERMISSIONS: dict[str, frozenset[str]] = {
     "head_admin": frozenset(PERMISSION_KEYS),
     "administrator": frozenset(
@@ -70,9 +83,8 @@ TIER_PERMISSIONS: dict[str, frozenset[str]] = {
             "warnings.remove", "warnings.clear", "warnings.edit", "modlogs.edit", "appeals", "ticket",
         }
     ),
-    "moderator": frozenset(
-        {"kick", "mute", "unmute", "purge", "slowmode", "warn", "warnings", "modlogs", "warnings.remove", "warnings.edit", "appeals", "ticket"}
-    ),
+    "senior_moderator": _MODERATOR | {"softban", "warnings.clear", "modlogs.edit"},
+    "moderator": _MODERATOR,
     "trial_moderator": frozenset({"warn", "warnings", "modlogs", "purge"}),
 }
 
