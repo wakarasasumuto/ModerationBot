@@ -2,11 +2,12 @@
 
 Resolution order for ``has_permission(member, key)``:
 
-1. Bot owner (``OWNER_ID``)                       -> allowed
-2. Server owner (if ``GUILD_OWNER_BYPASS``)       -> allowed
-3. Member has a role of a *tier* (config.py / .env) that includes ``key`` -> allowed
-4. Member has a role granted ``key`` via ``/config grant`` (database)    -> allowed
-5. Otherwise                                      -> denied
+1. Developer (``DEVELOPER_IDS``)                  -> allowed
+2. Bot owner (``OWNER_ID``)                       -> allowed
+3. Server owner (if ``GUILD_OWNER_BYPASS``)       -> allowed
+4. Member has a role of a *tier* (config.py / .env) that includes ``key`` -> allowed
+5. Member has a role granted ``key`` via ``/config grant`` (database)    -> allowed
+6. Otherwise                                      -> denied
 
 Discord's own Administrator permission is deliberately *not* consulted.
 """
@@ -25,6 +26,8 @@ class PermissionManager:
 
     # ── identity ─────────────────────────────────────────────────────
     def is_superuser(self, member: discord.abc.User | discord.Member) -> bool:
+        if member.id in self.settings.developer_ids:
+            return True
         if self.settings.owner_id is not None and member.id == self.settings.owner_id:
             return True
         guild = getattr(member, "guild", None)
