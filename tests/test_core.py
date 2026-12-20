@@ -906,9 +906,11 @@ class TierAndStaffTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertEqual(await self.pm.has_permission(who, key), expected, (key, expected))
 
+    def _guild(self, known=(10, 20, 25, 30, 40)):
+        return SimpleNamespace(name="Sample", icon=None, get_role=lambda rid: SimpleNamespace(id=rid) if rid in known else None)
+
     def test_staff_lineup_lists_each_member_once_under_the_highest_tier(self):
         from cogs.staff import build_lineup, staff_embed
-        from config import TIER_LABELS
 
         def m(uid, name, roles, bot=False):
             return SimpleNamespace(id=uid, display_name=name, mention=f"<@{uid}>", bot=bot, roles=[SimpleNamespace(id=r) for r in roles])
@@ -919,30 +921,47 @@ class TierAndStaffTests(unittest.IsolatedAsyncioTestCase):
         lineup = build_lineup(members, roles)
         self.assertEqual([x.id for x in lineup["head_admin"]], [3])
         self.assertEqual(lineup["administrator"], [])
-        self.assertEqual([x.id for x in lineup["senior_moderator"]], [2, 5])  # sorted by name, amy has two roles
+        self.assertEqual([x.id for x in lineup["senior_moderator"]], [2, 5])  # sorted by name; amy has two roles
         self.assertEqual([x.id for x in lineup["moderator"]], [1])
-        guild = SimpleNamespace(name="Sample", icon=None)
-        embed = staff_embed(guild, lineup, roles)
-        self.assertEqual([f.name for f in embed.fields], [f"{TIER_LABELS['head_admin']} · 1", f"{TIER_LABELS['administrator']} · 0",
-                         f"{TIER_LABELS['senior_moderator']} · 2", f"{TIER_LABELS['moderator']} · 1", f"{TIER_LABELS['trial_moderator']} · 0"])
-        self.assertEqual(embed.fields[0].value, "<@3>")
-        self.assertEqual(embed.fields[1].value, "*Nobody yet*")
-        self.assertEqual(embed.fields[2].value, "<@2>\n<@5>")
-        self.assertEqual(embed.fields[4].value, "*No role configured*")
+        embed = staff_embed(self._guild(), lineup, roles)
+        self.assertEqual(embed.title, "Staff team")
+        self.assertEqual(
+            embed.description,
+            "<@&10> - 1\n<@3>\n\n"
+            "<@&20> - 0\n*Nobody yet*\n\n"
+            "<@&25> - 2\n<@2>, <@5>\n\n"
+            "<@&30> - 1\n<@1>\n\n"
+            "**Trial Moderator** - 0\n*No role configured*",
+        )
         self.assertEqual(embed.footer.text, "4 staff members")
 
-    def test_staff_embed_handles_very_large_teams(self):
-        from cogs.staff import MAX_FIELDS_PER_TIER, build_lineup, staff_embed
-        roles = {"head_admin": frozenset(), "administrator": frozenset(), "senior_moderator": frozenset(), "moderator": frozenset({30}), "trial_moderator": frozenset()}
-        members = [SimpleNamespace(id=10**17 + i, display_name=f"m{i:04d}", mention=f"<@{10**17 + i}>", bot=False, roles=[SimpleNamespace(id=30)]) for i in range(300)]
-        embed = staff_embed(SimpleNamespace(name="S", icon=None), build_lineup(members, roles), roles)
+    def test_staff_embed_skips_deleted_roles(self):
+        from cogs.staff import build_lineup, staff_embed
+        roles = {"head_admin": frozenset({10, 11}), "administrator": frozenset({20}), "senior_moderator": frozenset(),
+                 "moderator": frozenset(), "trial_moderator": frozenset()}
+        embed = staff_embed(self._guild(known={10}), build_lineup([], roles), roles)
+        lines = embed.description.split("\n\n")
+        self.assertEqual(lines[0], "<@&10> - 0\n*Nobody yet*")  # role 11 no longer exists
+        self.assertEqual(lines[1], "**Administrator** - 0\n*No role configured*")  # role 20 is gone
+
+    def test_staff_embed_shortens_only_huge_teams(self):
+        from cogs.staff import build_lineup, staff_embed
+        roles = {"head_admin": frozenset({10}), "administrator": frozenset(), "senior_moderator": frozenset(),
+                 "moderator": frozenset({30}), "trial_moderator": frozenset({40})}
+        members = ([SimpleNamespace(id=10**17 + i, display_name=f"a{i:04d}", mention=f"<@{10**17 + i}>", bot=False, roles=[SimpleNamespace(id=30)]) for i in range(300)]
+                   + [SimpleNamespace(id=7, display_name="boss", mention="<@7>", bot=False, roles=[SimpleNamespace(id=10)]),
+                      SimpleNamespace(id=8, display_name="trial", mention="<@8>", bot=False, roles=[SimpleNamespace(id=40)])])
+        embed = staff_embed(self._guild(), build_lineup(members, roles), roles)
+        self.assertLessEqual(len(embed.description), 4096)
         self.assertLessEqual(len(embed), 6000)
-        for f in embed.fields:
-            self.assertLessEqual(len(f.value), 1024)
-        self.assertLessEqual(len(embed.fields), 5 + MAX_FIELDS_PER_TIER + 1)
-        note = next(f for f in embed.fields if f.value.startswith("*…and "))
-        shown = sum(len(f.value.split("\n")) for f in embed.fields if f.value.startswith("<@"))
-        self.assertEqual(int(note.value.split()[1]), 300 - shown)
+        sections = embed.description.split("\n\n")
+        self.assertEqual(sections[0], "<@&10> - 1\n<@7>")  # small tiers are never cut
+        self.assertIn("<@8>", embed.description)
+        moderators = next(sec for sec in sections if sec.startswith("<@&30> - 300"))
+        shown = moderators.split("\n", 1)[1]
+        self.assertIn(" … and ", shown)
+        listed = shown.split(" … and ")[0].count("<@")
+        self.assertEqual(int(shown.rsplit("and ", 1)[1].split()[0]), 300 - listed)  # the "N more" count is exact
 
 
 if __name__ == "__main__":

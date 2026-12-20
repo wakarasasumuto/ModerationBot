@@ -23,6 +23,9 @@ logs/
 *.db
 *.sqlite
 *.sqlite3
+*.db-wal
+*.db-shm
+*.db-journal
 
 # IDE
 .vscode/

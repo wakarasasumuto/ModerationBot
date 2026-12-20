@@ -19,8 +19,9 @@ from utils.responses import respond
 if TYPE_CHECKING:
     from bot import ModBot
 
-FIELD_LIMIT = 1000  # Discord allows 1024 characters per embed field
-MAX_FIELDS_PER_TIER = 3
+DESCRIPTION_BUDGET = 3900  # an embed description holds 4096 characters
+SEPARATOR = ", "
+MORE_RESERVE = 24  # room for " … and 123 more"
 
 
 def build_lineup(members: Iterable[discord.Member], tier_roles: Mapping[str, frozenset[int]]) -> dict[str, list[discord.Member]]:
@@ -39,41 +40,65 @@ def build_lineup(members: Iterable[discord.Member], tier_roles: Mapping[str, fro
     return lineup
 
 
-def _chunks(mentions: list[str]) -> list[str]:
-    """Pack mentions (one per line) into strings that fit an embed field."""
-    chunks: list[str] = []
-    current = ""
-    for mention in mentions:
-        addition = mention if not current else "\n" + mention
-        if len(current) + len(addition) > FIELD_LIMIT:
-            chunks.append(current)
-            current = mention
-        else:
-            current += addition
-    if current:
-        chunks.append(current)
-    return chunks
+def _fit(member_lists: list[list[str]], budget: int) -> list[str]:
+    """One text per tier: the mentions joined by commas, shortened ("… and 12 more") only if the team is huge.
+
+    The space is shared fairly: small tiers keep everything, big ones split what is left.
+    """
+    needs = [len(SEPARATOR.join(m)) for m in member_lists]
+    allowed = [0] * len(member_lists)
+    remaining, left = max(budget, 0), len(member_lists)
+    for i in sorted(range(len(member_lists)), key=lambda i: needs[i]):
+        allowed[i] = min(needs[i], remaining // left)
+        remaining -= allowed[i]
+        left -= 1
+    texts: list[str] = []
+    for mentions, need, room in zip(member_lists, needs, allowed):
+        if need <= room:
+            texts.append(SEPARATOR.join(mentions))
+            continue
+        shown: list[str] = []
+        used = 0
+        for mention in mentions:
+            cost = len(mention) + (len(SEPARATOR) if shown else 0)
+            if used + cost > room - MORE_RESERVE:
+                break
+            shown.append(mention)
+            used += cost
+        texts.append(SEPARATOR.join(shown) + f" … and {len(mentions) - len(shown)} more")
+    return texts
 
 
 def staff_embed(guild: discord.Guild, lineup: Mapping[str, list[discord.Member]], tier_roles: Mapping[str, frozenset[int]]) -> discord.Embed:
-    total = sum(len(people) for people in lineup.values())
-    embed = embeds.info_embed(title="Staff team")
-    embed.set_author(name=guild.name, icon_url=guild.icon.url if guild.icon else None)
+    """
+
+    @Role - 3
+    @a, @b, @c
+
+    for every tier. Roles that no longer exist are skipped (the rank is then shown by name).
+    """
+    headers: list[str] = []
     for tier in TIER_ORDER:
-        people = lineup.get(tier, [])
-        label = f"{TIER_LABELS[tier]} · {len(people)}"
-        if not tier_roles.get(tier):
-            embed.add_field(name=label, value="*No role configured*", inline=False)
-            continue
-        if not people:
-            embed.add_field(name=label, value="*Nobody yet*", inline=False)
-            continue
-        chunks = _chunks([m.mention for m in people])
-        for index, chunk in enumerate(chunks[:MAX_FIELDS_PER_TIER]):
-            embed.add_field(name=label if index == 0 else "\u200b", value=chunk, inline=False)
-        if len(chunks) > MAX_FIELDS_PER_TIER:
-            shown = sum(c.count("\n") + 1 for c in chunks[:MAX_FIELDS_PER_TIER])
-            embed.add_field(name="\u200b", value=f"*…and {len(people) - shown} more*", inline=False)
+        role_line = " ".join(f"<@&{rid}>" for rid in sorted(tier_roles.get(tier, ())) if guild.get_role(rid) is not None)
+        headers.append(f"{role_line or '**' + TIER_LABELS[tier] + '**'} - {len(lineup.get(tier, []))}")
+
+    member_lists = [[m.mention for m in lineup.get(tier, [])] for tier in TIER_ORDER]
+    budget = DESCRIPTION_BUDGET - sum(len(h) for h in headers) - 4 * len(TIER_ORDER)
+    texts = _fit(member_lists, budget)
+
+    sections: list[str] = []
+    for tier, header, text, mentions in zip(TIER_ORDER, headers, texts, member_lists):
+        if mentions:
+            body = text
+        elif tier_roles.get(tier) and any(guild.get_role(r) is not None for r in tier_roles[tier]):
+            body = "*Nobody yet*"
+        else:
+            body = "*No role configured*"
+        sections.append(f"{header}\n{body}")
+
+    total = sum(len(people) for people in lineup.values())
+    embed = embeds.info_embed("\n\n".join(sections), title="Staff team")
+    embed.set_author(name=guild.name, icon_url=guild.icon.url if guild.icon else None)
     embed.set_footer(text=f"{total} staff member{'' if total == 1 else 's'}")
     return embed
 

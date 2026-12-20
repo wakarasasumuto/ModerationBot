@@ -83,8 +83,17 @@ class ModTree(app_commands.CommandTree):
         interaction.extras["public_defer"] = public
         try:
             await interaction.response.defer(ephemeral=not public, thinking=True)
-        except discord.HTTPException:
-            log.warning("Could not acknowledge interaction %s (expired?)", interaction.id)
+        except discord.HTTPException as exc:
+            if exc.code == 40060:
+                log.warning(
+                    "Interaction %s was already acknowledged by another process - is a second copy of the bot "
+                    "running with the same token (for example locally AND on your host)?", interaction.id,
+                )
+            else:
+                log.warning(
+                    "Could not acknowledge interaction %s (Discord error %s): the bot answered later than 3 seconds "
+                    "(slow host or network) or the interaction expired.", interaction.id, exc.code,
+                )
             return False
         return True
 
